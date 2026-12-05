@@ -39,6 +39,12 @@ function config(env) {
 async function start() {
   const qa = config(process.env);
   const { admin } = require('../../src/config/firebaseAdmin');
+  // This QA-only mode uses previously authenticated synthetic cases in Firestore.
+  // It neither opens an Atlas connection nor mounts the participant login.
+  if (process.env.EXPRESS_FIREBASE_LINK_INVITED_IDS) {
+    return require('./decisionPreview.cjs').startDecisionPreview(admin);
+  }
+
   await mongoose.connect(qa.mongo, { serverSelectionTimeoutMS: 10000 });
   await require('../../src/models/Orden').createCollection();
   const auth = admin.auth();
