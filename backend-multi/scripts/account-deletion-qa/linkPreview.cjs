@@ -9,7 +9,7 @@ const { generarTokens } = require("../../src/services/authService");
 const { createExpressFirebaseLinkReviewRouter } = require("../../src/routes/expressFirebaseLinkReviewRoutes");
 
 const origin = "https://alaia-git-codex-qa-link-admin-julian96melendez-1821s-projects.vercel.app";
-const email = "qa-link-admin@example.invalid";
+const email = "qa-link-rejection-admin@example.invalid";
 
 async function mountLinkPreview(app) {
   if (process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== "true") return;
