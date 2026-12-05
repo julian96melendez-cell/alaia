@@ -24,6 +24,8 @@ function createExpressFirebaseLinkReviewRouter({
   enabled = isEnabled,
   protect = require("../middleware/auth").proteger,
   canParticipate = invitedParticipant,
+  isReviewDelegate = id => typeof id === "string" && expressId.test(id) &&
+    id === process.env.EXPRESS_FIREBASE_LINK_REVIEWER_ID,
   adminOnly = require("../middleware/auth").soloAdmin,
   adminEnabled = () => process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED === "true",
   allowOrigin = (req, res) => allowCookieWrite(req, res, true),
@@ -65,11 +67,23 @@ function createExpressFirebaseLinkReviewRouter({
     next();
   });
   reviewer.use(adminOnly);
+  reviewer.use((req, res, next) => {
+    if (isReviewDelegate(req.usuarioId) !== true || canParticipate(req.usuarioId)) {
+      return res.status(403).json({ ok: false, code: "LINK_REVIEW_INDEPENDENT_REVIEWER_REQUIRED" });
+    }
+    next();
+  });
   reviewer.get("/cases", async (_req, res) => {
-    try { res.json({ ok: true, cases: await getStore().listPending() }); }
+    try {
+      const cases = await getStore().listPending();
+      res.json({ ok: true, cases: cases.filter(item => canParticipate(item.expressUserId)) });
+    }
     catch { res.status(503).json({ ok: false, code: "LINK_REVIEW_UNAVAILABLE" }); }
   });
   reviewer.post("/cases/:id/decision", async (req, res) => {
+    if (canParticipate(req.params.id) !== true) {
+      return res.status(404).json({ ok: false, code: "LINK_REVIEW_NOT_FOUND" });
+    }
     if (keys(req.body) !== "checkedAt,decision,firebaseUid,reason") {
       return res.status(400).json({ ok: false, code: "INVALID_REVIEW_DECISION" });
     }
