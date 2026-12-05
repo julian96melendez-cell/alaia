@@ -9,7 +9,7 @@ const { generarTokens } = require("../../src/services/authService");
 const { createExpressFirebaseLinkReviewRouter } = require("../../src/routes/expressFirebaseLinkReviewRoutes");
 
 const origin = process.env.CORS_ALLOWED_ORIGINS || "";
-const email = "qa-order-review-admin@example.invalid";
+const email = "qa-order-reject-admin@example.invalid";
 
 async function mountLinkPreview(app) {
   if (process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== "true") return;
