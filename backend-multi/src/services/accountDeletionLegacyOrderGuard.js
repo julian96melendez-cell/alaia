@@ -8,12 +8,17 @@ function unattributedOrderFilter() {
     { firebaseUserId: { $regex: "^\\s*$" } },
   ] };
 }
-async function legacyOrderOwnershipVerified(model) {
+async function legacyOrderOwnershipStatus(model) {
   try {
     const query = model.exists(unattributedOrderFilter());
-    if (!query || typeof query.maxTimeMS !== "function") return false;
+    if (!query || typeof query.maxTimeMS !== "function") return "unknown";
     // Only the driver's explicit absence result permits progress.
-    return await query.maxTimeMS(5000) === null;
-  } catch { return false; }
+    const found = await query.maxTimeMS(5000);
+    if (found === null) return "attributed";
+    return found && found._id ? "unattributed" : "unknown";
+  } catch { return "unknown"; }
 }
-module.exports = { legacyOrderOwnershipVerified, unattributedOrderFilter };
+async function legacyOrderOwnershipVerified(model) {
+  return await legacyOrderOwnershipStatus(model) === "attributed";
+}
+module.exports = { legacyOrderOwnershipVerified, legacyOrderOwnershipStatus, unattributedOrderFilter };

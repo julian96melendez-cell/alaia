@@ -24,7 +24,7 @@ function createAccountDeletionService({ store, data, auth, canRun, now = Date.no
         await store.checkpoint(uid, owner, "identity_pending", "DELETION_PENDING", now());
         return await advance(uid, automatic);
       }
-      const review = await data.review(uid);
+      const review = await data.review(uid, { identityPending: true });
       if (review) return await finish("review_required", review);
       if (!canRun()) return await finish(stage, "FINANCIAL_COORDINATION_REVIEW");
       // A slow inventory must not let an expired worker delete an identity.
@@ -81,11 +81,13 @@ function getAccountDeletionService() {
     const { createDeletionData } = require("./accountDeletionData");
     const { financialOperationsEnabled } = require("../config/financialOperations");
     const auth = admin.auth();
+    const { createSyntheticFixtureVerifier } = require("./accountDeletionSyntheticFixture");
     instance = createAccountDeletionService({ store: createDeletionStore(firestore), auth,
       data: createDeletionData({ db: firestore, auth,
         mongoOrderInventoryVerified: require("./accountDeletionMongoGuard").createMongoOrderInventoryGuard({
           getConnection: () => require("mongoose").connection,
           getOrderModel: () => require("../models/Orden"),
+          isConfirmedSynthetic: createSyntheticFixtureVerifier(auth),
         }),
         hasMongoOrders: async uid => Boolean(await require("../models/Orden").exists({ firebaseUserId: uid })),
       }), canRun: () => !financialOperationsEnabled() });

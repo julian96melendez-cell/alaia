@@ -10,9 +10,9 @@ const CART_PROTOCOL_COLLECTIONS = new Set(["revisions", "resolutions", "guestTra
 // not prove ownership, but losing it before review could hide an object.
 const hasPhotoReference = value => value != null && (typeof value !== "string" || value.trim() !== "");
 function createDeletionData({ db, auth, hasMongoOrders, mongoOrderInventoryVerified = async () => false }) {
-  async function inventory(uid) {
+  async function inventory(uid, phase) {
     try {
-      if (await mongoOrderInventoryVerified() !== true) return { review: "DATA_INVENTORY_REVIEW" };
+      if (await mongoOrderInventoryVerified(uid, phase) !== true) return { review: "DATA_INVENTORY_REVIEW" };
     } catch { return { review: "DATA_INVENTORY_REVIEW" }; }
     if (await hasMongoOrders(uid)) return { review: "LEGAL_REVIEW_REQUIRED" };
     for (const field of ["userId", "firebaseUserId", "usuarioFirebaseId"]) {
@@ -229,8 +229,8 @@ function createDeletionData({ db, auth, hasMongoOrders, mongoOrderInventoryVerif
       else { parents.forEach(ref => batch.delete(ref)); await batch.commit(); }
       return { done: true };
     },
-    async review(uid) {
-      const result = await inventory(uid);
+    async review(uid, phase) {
+      const result = await inventory(uid, phase);
       return result.review || (result.docs.length || result.parentsExist ? "DATA_RECREATED_REVIEW" : null);
     },
   };
