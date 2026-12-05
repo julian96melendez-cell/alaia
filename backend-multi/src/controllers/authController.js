@@ -284,65 +284,78 @@ exports.registrar = catchAsync(async (req, res) => {
 // ======================================================
 // POST /api/auth/login
 // ======================================================
-exports.login = catchAsync(async (req, res) => {
-  console.log("🔥 LOGIN NUEVO VERSION FINAL");
+function createLogin({ canSignIn = () => true, setCookies = setAuthCookies } = {}) {
+  return catchAsync(async (req, res) => {
+    console.log("🔥 LOGIN NUEVO VERSION FINAL");
 
-  const email = normalizarEmail(req.body?.email);
-  const password = String(req.body?.password || "");
-  const ip = getClientIp(req);
+    const email = normalizarEmail(req.body?.email);
+    const password = String(req.body?.password || "");
+    const ip = getClientIp(req);
 
-  if (!email || !password) {
-    return credencialesInvalidas(res);
-  }
+    if (!email || !password) {
+      return credencialesInvalidas(res);
+    }
 
-  const usuario = await buscarUsuarioPorEmail(email);
+    const usuario = await buscarUsuarioPorEmail(email);
 
-  if (!usuario) {
-    return credencialesInvalidas(res);
-  }
+    if (!usuario || !canSignIn(String(usuario._id))) {
+      return credencialesInvalidas(res);
+    }
 
-  if (usuario.activo === false || usuario.bloqueado === true) {
-    return cuentaNoDisponible(res);
-  }
+    if (usuario.activo === false || usuario.bloqueado === true) {
+      return cuentaNoDisponible(res);
+    }
 
-  if (
-    typeof usuario.estaBloqueadoTemporalmente === "function" &&
-    usuario.estaBloqueadoTemporalmente()
-  ) {
-    return error(res, {
-      statusCode: 403,
-      message: "Cuenta bloqueada temporalmente",
-    });
-  }
-
-  const esValida = await usuario.compararPassword(password);
-
-  if (!esValida) {
-    if (typeof usuario.registrarLoginFallido === "function") {
-      usuario.registrarLoginFallido({
-        maxIntentos: 5,
-        bloqueoMinutos: 15,
+    if (
+      typeof usuario.estaBloqueadoTemporalmente === "function" &&
+      usuario.estaBloqueadoTemporalmente()
+    ) {
+      return error(res, {
+        statusCode: 403,
+        message: "Cuenta bloqueada temporalmente",
       });
+    }
+
+    const esValida = await usuario.compararPassword(password);
+
+    if (!esValida) {
+      if (typeof usuario.registrarLoginFallido === "function") {
+        usuario.registrarLoginFallido({
+          maxIntentos: 5,
+          bloqueoMinutos: 15,
+        });
+        await usuario.save();
+      }
+
+      return credencialesInvalidas(res);
+    }
+
+    if (typeof usuario.registrarLoginExitoso === "function") {
+      usuario.registrarLoginExitoso(ip);
       await usuario.save();
     }
 
-    return credencialesInvalidas(res);
-  }
+    const tokens = generarTokens(usuario);
+    setCookies(res, tokens);
 
-  if (typeof usuario.registrarLoginExitoso === "function") {
-    usuario.registrarLoginExitoso(ip);
-    await usuario.save();
-  }
-
-  const tokens = generarTokens(usuario);
-  setAuthCookies(res, tokens);
-
-  return success(res, {
-    message: "Inicio de sesión exitoso",
-    data: {
-      usuario: pickUsuarioPublico(usuario),
-    },
+    return success(res, {
+      message: "Inicio de sesión exitoso",
+      data: {
+        usuario: pickUsuarioPublico(usuario),
+      },
+    });
   });
+}
+
+exports.login = createLogin();
+exports.createPrivateLinkLogin = canSignIn => createLogin({
+  canSignIn,
+  setCookies(res, tokens) {
+    res.cookie(ACCESS_COOKIE_NAME, tokens.accessToken, {
+      httpOnly: true, secure: true, sameSite: "lax",
+      path: "/api/express-firebase-link-review", maxAge: ACCESS_TOKEN_MAX_AGE_MS,
+    });
+  },
 });
 
 // ======================================================
