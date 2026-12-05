@@ -27,6 +27,7 @@ function createExpressFirebaseLinkReviewRouter({
   protect = require("../middleware/auth").proteger,
   canParticipate = invitedParticipant,
   reviewerSession = createExpressFirebaseReviewerSession({ canParticipate }),
+  participantLogin = require("../controllers/authController").createPrivateLinkLogin(canParticipate),
   adminEnabled = () => process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED === "true",
   allowOrigin = (req, res) => allowCookieWrite(req, res, true),
   getStore = () => createExpressFirebaseLinkStore(require("../config/firebaseAdmin").firestore),
@@ -56,6 +57,16 @@ function createExpressFirebaseLinkReviewRouter({
   }));
   router.use((req, res, next) => {
     if (allowOrigin(req, res)) next();
+  });
+
+  router.post("/session", rateLimit({ windowMs: 60_000, limit: 5 }), (req, res, next) => {
+    const { email, password } = req.body || {};
+    if (keys(req.body) !== "email,password" || typeof email !== "string" ||
+        !email.trim() || email.length > 254 || typeof password !== "string" ||
+        !password.length || Buffer.byteLength(password) > 72) {
+      return res.status(400).json({ ok: false, code: "INVALID_LINK_REQUEST" });
+    }
+    return participantLogin(req, res, next);
   });
 
   const reviewer = express.Router();
