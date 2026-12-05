@@ -65,10 +65,10 @@ function createAccountDeletionService({ store, data, auth, canRun, now = Date.no
       await store.request(uid, digest(receipt), now());
       return advance(uid);
     },
-    async resume(receipt) {
+    async resume(receipt, allowed = () => true) {
       if (!validReceipt(receipt)) return null;
       const job = await store.findReceipt(digest(receipt));
-      if (!job) return null;
+      if (!job || !allowed(job.uid)) return null;
       return advance(job.uid);
     },
   };
