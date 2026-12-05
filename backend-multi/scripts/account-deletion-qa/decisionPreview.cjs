@@ -11,7 +11,6 @@ async function startDecisionPreview(admin) {
   const env = process.env;
   const origin = env.CORS_ALLOWED_ORIGINS || '';
   assert.match(origin, /^https:\/\/alaia-[a-z0-9]+-julian96melendez-1821s-projects\.vercel\.app$/);
-  assert.equal(admin.app().options.projectId, 'qa-5a-deletion-261204');
   assert.equal(env.EXPRESS_FIREBASE_LINK_PROJECT_ID, 'qa-5a-deletion-261204');
   assert.equal(env.ACCOUNT_DELETION_API_ENABLED, 'false');
   assert.equal(env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED, 'true');
@@ -22,6 +21,7 @@ async function startDecisionPreview(admin) {
   assert.equal(new Set(ids).size, 2);
   assert.ok(ids.length === 2 && [...ids, reviewerId].every(id => /^[a-f0-9]{24}$/.test(id)) && !ids.includes(reviewerId));
   const firestore = admin.firestore();
+  assert.equal(firestore.projectId, 'qa-5a-deletion-261204');
   const cases = firestore.collection('expressFirebaseLinkCases');
   const records = await Promise.all(ids.map(id => cases.doc(id).get()));
   for (const [index, snapshot] of records.entries()) {
