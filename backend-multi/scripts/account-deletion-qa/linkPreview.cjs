@@ -11,7 +11,7 @@ const { createExpressFirebaseLinkReviewRouter, invitedParticipant } = require(".
 
 const origin = process.env.CORS_ALLOWED_ORIGINS || "";
 const groups = ["b", "d", "outside"];
-const fixtureEmails = groups.map(group => `qa-scoped-review-${group}@example.invalid`);
+const fixtureEmails = groups.map(group => `qa-scoped-decision-${group}@example.invalid`);
 
 async function mountLinkPreview(app) {
   if (process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== "true") return;
