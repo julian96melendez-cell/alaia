@@ -2,6 +2,7 @@
 
 const express = require("express");
 const cors = require("cors");
+const bcrypt = require("bcryptjs");
 const cookieParser = require("cookie-parser");
 const { rateLimit } = require("express-rate-limit");
 const Usuario = require("../../src/models/Usuario");
@@ -9,8 +10,8 @@ const { generarTokens } = require("../../src/services/authService");
 const { createExpressFirebaseLinkReviewRouter, invitedParticipant } = require("../../src/routes/expressFirebaseLinkReviewRoutes");
 
 const origin = process.env.CORS_ALLOWED_ORIGINS || "";
-const groups = ["b", "d", "outside", "reviewer"];
-const fixtureEmails = groups.map(group => `qa-invite-admin-${group}@example.invalid`);
+const groups = ["b", "d", "outside"];
+const fixtureEmails = groups.map(group => `qa-scoped-review-${group}@example.invalid`);
 
 async function mountLinkPreview(app) {
   if (process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== "true") return;
@@ -33,7 +34,21 @@ async function mountLinkPreview(app) {
     users.set(email, user);
   }
   const invitedIds = fixtureEmails.slice(0, 2).map(email => String(users.get(email)._id)).join(",");
-  const reviewerId = String(users.get(fixtureEmails[3])._id);
+  const reviewerId = process.env.EXPRESS_FIREBASE_LINK_REVIEWER_ID;
+  const reviewerPassword = process.env.QA_LINK_REVIEWER_PASSWORD;
+  if (!/^[a-f0-9]{24}$/.test(reviewerId || "") || invitedParticipant(reviewerId, invitedIds) ||
+      typeof reviewerPassword !== "string" || reviewerPassword.length < 24 ||
+      Object.values(passwords).includes(reviewerPassword) || await Usuario.exists({ _id: reviewerId })) {
+    throw Error("Expected a separate reviewer with no general Express account");
+  }
+  const reviewer = require("../../src/config/firebaseAdmin").firestore.collection("expressFirebaseLinkReviewers").doc(reviewerId);
+  const existing = await reviewer.get();
+  if (!existing.exists) {
+    await reviewer.create({
+      email: "qa-scoped-reviewer@example.invalid", emailVerified: true, active: true,
+      passwordHash: await bcrypt.hash(reviewerPassword, 10), version: 1, assignedUntil: Date.now() + 60 * 60_000,
+    });
+  }
   const privateApi = express.Router();
   privateApi.use((req, res, next) => req.get("Origin") === origin ? next() : res.sendStatus(403));
   privateApi.use(cors({ origin, credentials: true, methods: ["GET", "POST"], allowedHeaders: ["Content-Type"] }));
@@ -56,7 +71,7 @@ async function mountLinkPreview(app) {
   });
   privateApi.use("/express-firebase-link-review", createExpressFirebaseLinkReviewRouter({
     canParticipate: id => invitedParticipant(id, invitedIds),
-    isReviewDelegate: id => id === reviewerId,
+
   }));
   app.use("/api", privateApi);
 }
