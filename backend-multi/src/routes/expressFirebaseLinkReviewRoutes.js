@@ -6,6 +6,7 @@ const { allowCookieWrite } = require("../middleware/cookieWriteOrigin");
 const { createExpressFirebaseLinkReview } = require("../services/expressFirebaseLinkReview");
 const { createExpressFirebaseLinkAuth } = require("../services/expressFirebaseLinkAuth");
 const { createExpressFirebaseLinkStore } = require("../services/expressFirebaseLinkStore");
+const { createOrderLinkReviewStore } = require("../services/orderLinkReviewStore");
 const hash = value => createHash("sha256").update(value).digest("hex");
 const isEnabled = () => process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED === "true" &&
   Boolean(process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID);
@@ -18,6 +19,8 @@ function createExpressFirebaseLinkReviewRouter({
   adminEnabled = () => process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED === "true",
   allowOrigin = (req, res) => allowCookieWrite(req, res, true),
   getStore = () => createExpressFirebaseLinkStore(require("../config/firebaseAdmin").firestore),
+  orderReviewEnabled = () => process.env.EXPRESS_FIREBASE_ORDER_REVIEW_ENABLED === "true",
+  getOrderStore = () => createOrderLinkReviewStore(require("../config/firebaseAdmin").firestore),
   getProofs = expressSession => createExpressFirebaseLinkAuth({
     expressSession,
     findUser: id => require("../models/Usuario").findById(id).select("+password +tokenVersion +lockedUntil"),
@@ -68,6 +71,31 @@ function createExpressFirebaseLinkReviewRouter({
       res.status(status).json({ ok: false, code: status === 503 ? "LINK_REVIEW_UNAVAILABLE" : error.message });
     }
   });
+  const orderReviewer = express.Router();
+  orderReviewer.use((_req, res, next) => {
+    if (!orderReviewEnabled()) return res.status(503).json({ ok: false, code: "ORDER_REVIEW_UNAVAILABLE" });
+    next();
+  });
+  orderReviewer.get("/", async (_req, res) => {
+    try { res.json({ ok: true, proposals: await getOrderStore().list() }); }
+    catch { res.status(503).json({ ok: false, code: "ORDER_REVIEW_UNAVAILABLE" }); }
+  });
+  orderReviewer.post("/:id/decision", async (req, res) => {
+    if (keys(req.body) !== "decision,reason,version") {
+      return res.status(400).json({ ok: false, code: "INVALID_ORDER_REVIEW" });
+    }
+    const { decision, reason, version } = req.body;
+    try {
+      const proposal = await getOrderStore().decide({ id: req.params.id, reviewerId: req.usuarioId, decision, reason, version });
+      res.json({ ok: true, proposal });
+    } catch (error) {
+      const status = error?.message === "INVALID_ORDER_REVIEW" ? 400
+        : error?.message === "ORDER_REVIEW_NOT_FOUND" ? 404
+        : error?.message === "ORDER_REVIEW_CONFLICT" ? 409 : 503;
+      res.status(status).json({ ok: false, code: status === 503 ? "ORDER_REVIEW_UNAVAILABLE" : error.message });
+    }
+  });
+  reviewer.use("/orders", orderReviewer);
   router.use("/admin", reviewer);
 
   function handle(action) {

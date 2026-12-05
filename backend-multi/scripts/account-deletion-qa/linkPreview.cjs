@@ -8,14 +8,14 @@ const Usuario = require("../../src/models/Usuario");
 const { generarTokens } = require("../../src/services/authService");
 const { createExpressFirebaseLinkReviewRouter } = require("../../src/routes/expressFirebaseLinkReviewRoutes");
 
-const origin = "https://alaia-git-codex-qa-link-admin-julian96melendez-1821s-projects.vercel.app";
-const email = "qa-link-rejection-admin@example.invalid";
+const origin = process.env.CORS_ALLOWED_ORIGINS || "";
+const email = "qa-order-review-admin@example.invalid";
 
 async function mountLinkPreview(app) {
   if (process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== "true") return;
   const password = process.env.QA_LINK_ADMIN_PASSWORD;
   if (process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID !== "qa-5a-deletion-261204" ||
-      process.env.CORS_ALLOWED_ORIGINS !== origin ||
+      !/^https:\/\/alaia-[a-z0-9]+-julian96melendez-1821s-projects\.vercel\.app$/.test(origin) ||
       process.env.ACCOUNT_DELETION_API_ENABLED !== "false" ||
       process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED !== "true" ||
       typeof password !== "string" || password.length < 24 ||
@@ -43,7 +43,9 @@ async function mountLinkPreview(app) {
       return res.json({ ok: true, data: { usuario: { id: String(user._id), nombre: user.nombre, email, rol: user.rol } } });
     } catch { return res.status(503).json({ ok: false }); }
   });
-  privateApi.use("/express-firebase-link-review", createExpressFirebaseLinkReviewRouter());
+  privateApi.use("/express-firebase-link-review", createExpressFirebaseLinkReviewRouter({
+    orderReviewEnabled: () => process.env.EXPRESS_FIREBASE_ORDER_REVIEW_ENABLED === "true",
+  }));
   app.use("/api", privateApi);
 }
 
