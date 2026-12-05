@@ -11,10 +11,19 @@ const hash = value => createHash("sha256").update(value).digest("hex");
 const isEnabled = () => process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED === "true" &&
   Boolean(process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID);
 const keys = body => Object.keys(body || {}).sort().join(",");
+const expressId = /^[a-f0-9]{24}$/;
+
+function invitedParticipant(id, configuration = process.env.EXPRESS_FIREBASE_LINK_INVITED_IDS) {
+  if (typeof id !== "string" || !expressId.test(id) || typeof configuration !== "string") return false;
+  const ids = configuration.split(",").map(value => value.trim());
+  return ids.length === 2 && new Set(ids).size === 2 && ids.every(value => expressId.test(value)) &&
+    ids.includes(id);
+}
 
 function createExpressFirebaseLinkReviewRouter({
   enabled = isEnabled,
   protect = require("../middleware/auth").proteger,
+  canParticipate = invitedParticipant,
   adminOnly = require("../middleware/auth").soloAdmin,
   adminEnabled = () => process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED === "true",
   allowOrigin = (req, res) => allowCookieWrite(req, res, true),
@@ -36,7 +45,13 @@ function createExpressFirebaseLinkReviewRouter({
     next();
   });
   router.use(protect);
-  router.get("/", (req, res) => res.json({
+  function participantOnly(req, res, next) {
+    if (canParticipate(req.usuarioId) !== true) {
+      return res.status(403).json({ ok: false, code: "LINK_REVIEW_INVITATION_REQUIRED" });
+    }
+    next();
+  }
+  router.get("/", participantOnly, (req, res) => res.json({
     ok: true,
     expressEmail: typeof req.usuario?.email === "string" ? req.usuario.email : null,
   }));
@@ -118,13 +133,13 @@ function createExpressFirebaseLinkReviewRouter({
     };
   }
 
-  router.post("/start", handle(async ({ req, res, flow, browserBinding }) => {
+  router.post("/start", participantOnly, handle(async ({ req, res, flow, browserBinding }) => {
     if (keys(req.body)) throw Error("INVALID_LINK_REQUEST");
     const challenge = await flow.start({ browserBinding, expressUserId: req.usuarioId });
     res.status(201).json({ ok: true, challenge });
   }));
 
-  router.post("/submit", handle(async ({ req, res, flow, store, browserBinding }) => {
+  router.post("/submit", participantOnly, handle(async ({ req, res, flow, store, browserBinding }) => {
     const { challenge, expressPassword, firebaseToken } = req.body || {};
     if (keys(req.body) !== "challenge,expressPassword,firebaseToken" ||
         typeof challenge !== "string" || !/^[a-f0-9]{64}$/.test(challenge) ||
@@ -139,4 +154,4 @@ function createExpressFirebaseLinkReviewRouter({
   return router;
 }
 
-module.exports = { createExpressFirebaseLinkReviewRouter };
+module.exports = { createExpressFirebaseLinkReviewRouter, invitedParticipant };

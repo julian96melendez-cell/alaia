@@ -6,24 +6,30 @@ const cookieParser = require("cookie-parser");
 const { rateLimit } = require("express-rate-limit");
 const Usuario = require("../../src/models/Usuario");
 const { generarTokens } = require("../../src/services/authService");
-const { createExpressFirebaseLinkReviewRouter } = require("../../src/routes/expressFirebaseLinkReviewRoutes");
+const { createExpressFirebaseLinkReviewRouter, invitedParticipant } = require("../../src/routes/expressFirebaseLinkReviewRoutes");
 
 const origin = process.env.CORS_ALLOWED_ORIGINS || "";
-const email = "qa-order-reject-admin@example.invalid";
+const fixtureEmails = ["b", "d", "outside"].map(group => `qa-invite-pilot-${group}@example.invalid`);
 
 async function mountLinkPreview(app) {
   if (process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== "true") return;
-  const password = process.env.QA_LINK_ADMIN_PASSWORD;
+  const password = process.env.QA_LINK_PARTICIPANT_PASSWORD;
   if (process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID !== "qa-5a-deletion-261204" ||
       !/^https:\/\/alaia-[a-z0-9]+-julian96melendez-1821s-projects\.vercel\.app$/.test(origin) ||
       process.env.ACCOUNT_DELETION_API_ENABLED !== "false" ||
-      process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED !== "true" ||
+      process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED !== "false" ||
+      process.env.EXPRESS_FIREBASE_ORDER_REVIEW_ENABLED !== "false" ||
       typeof password !== "string" || password.length < 24 ||
       !process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET) throw Error("Unexpected link-preview environment");
 
-  let user = await Usuario.findOne({ email }).select("+password");
-  if (!user) user = await Usuario.create({ nombre: "Administrador de prueba", email, password, rol: "admin" });
-  if (user.rol !== "admin" || !await user.compararPassword(password)) throw Error("Synthetic Express fixture mismatch");
+  const users = new Map();
+  for (const email of fixtureEmails) {
+    let user = await Usuario.findOne({ email }).select("+password");
+    if (!user) user = await Usuario.create({ nombre: "Cuenta web de prueba", email, password });
+    if (user.rol !== "usuario" || !await user.compararPassword(password)) throw Error("Synthetic Express fixture mismatch");
+    users.set(email, user);
+  }
+  const invitedIds = fixtureEmails.slice(0, 2).map(email => String(users.get(email)._id)).join(",");
   const privateApi = express.Router();
   privateApi.use((req, res, next) => req.get("Origin") === origin ? next() : res.sendStatus(403));
   privateApi.use(cors({ origin, credentials: true, methods: ["GET", "POST"], allowedHeaders: ["Content-Type"] }));
@@ -32,7 +38,8 @@ async function mountLinkPreview(app) {
   privateApi.post("/auth/login", async (req, res) => {
     res.set("Cache-Control", "no-store");
     try {
-      if (req.body?.email !== email || typeof req.body?.password !== "string" ||
+      const user = users.get(req.body?.email);
+      if (!user || typeof req.body?.password !== "string" ||
           Buffer.byteLength(req.body.password) > 72 || !await user.compararPassword(req.body.password)) {
         return res.status(401).json({ ok: false });
       }
@@ -40,11 +47,11 @@ async function mountLinkPreview(app) {
       res.cookie("alaia_access_token", accessToken, {
         httpOnly: true, secure: true, sameSite: "none", path: "/", maxAge: 15 * 60 * 1000,
       });
-      return res.json({ ok: true, data: { usuario: { id: String(user._id), nombre: user.nombre, email, rol: user.rol } } });
+      return res.json({ ok: true, data: { usuario: { id: String(user._id), nombre: user.nombre, email: user.email, rol: user.rol } } });
     } catch { return res.status(503).json({ ok: false }); }
   });
   privateApi.use("/express-firebase-link-review", createExpressFirebaseLinkReviewRouter({
-    orderReviewEnabled: () => process.env.EXPRESS_FIREBASE_ORDER_REVIEW_ENABLED === "true",
+    canParticipate: id => invitedParticipant(id, invitedIds),
   }));
   app.use("/api", privateApi);
 }
