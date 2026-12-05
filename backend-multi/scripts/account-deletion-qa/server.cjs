@@ -46,6 +46,20 @@ async function start() {
   // Render terminates TLS and sets the forwarding header for its proxy.
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  if (process.env.QA_ORDER_LINK_ATLAS_RUN === 'true') {
+    if (process.env.ACCOUNT_DELETION_API_ENABLED !== 'false' ||
+        process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== 'false' ||
+        process.env.EXPRESS_FIREBASE_ORDER_REVIEW_ENABLED !== 'false') {
+      throw Error('Expected deletion and review to be disabled for the Atlas QA run');
+    }
+    const { verifyAtlasOrderLink } = require('../order-link-qa/verify-atlas.cjs');
+    await verifyAtlasOrderLink({
+      firestore: admin.firestore(),
+      database: mongoose.connection.db,
+      atlasQaHost: process.env.QA_MONGO_EXPECTED_HOST,
+    });
+    console.log('ATLAS_QA_B01_APPLIED_AND_REVERTED B02_EXCLUDED_AND_UNCHANGED');
+  }
   app.get('/healthz', (_req, res) => res.json({ ok: true, environment: '5a-deletion-qa' }));
   app.use('/api/mobile/account',
     (req, res, next) => req.get('Origin') === qa.origin ? next() : res.sendStatus(403),
