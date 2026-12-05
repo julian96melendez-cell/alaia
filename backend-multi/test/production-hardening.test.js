@@ -52,7 +52,7 @@ test("Firebase token verification checks revocation and never accepts body ident
   const verifier = createFirebaseAuth(() => ({ verifyIdToken: async (token, revoked) => {
     assert.equal(token, "fixture-token"); assert.equal(revoked, true);
     return { uid: "verified-buyer", email: "buyer@example.test" };
-  } }));
+  } }), async () => false);
   const req = { headers: { authorization: "Bearer fixture-token", "idempotency-key": "fixture-checkout-key-00000001" }, body: { userId: "attacker-choice" } };
   let called = false;
   await verifier(req, response(), () => { called = true; });
@@ -119,7 +119,7 @@ function checkoutHarness(productOverrides = {}) {
       },
     },
     "../models/Orden": { create: async (payload) => { created = payload; return { ...payload, _id: ID, save: async () => {} }; }, updateOne: async () => ({}) },
-    "../middleware/firebaseAuth": { verificarFirebase: createFirebaseAuth(() => ({ verifyIdToken: async () => ({ uid: "verified-buyer", email: "buyer@example.test" }) })) },
+    "../middleware/firebaseAuth": { verificarFirebase: createFirebaseAuth(() => ({ verifyIdToken: async () => ({ uid: "verified-buyer", email: "buyer@example.test" }) }), async () => false) },
     "../controllers/ordenController": { crearOrdenYCheckoutStripe() {} },
     "../payments/stripeWebhookController": { procesarWebhookStripe() {} },
     "../payments/stripeService": { crearPaymentIntentMobile: async (payload) => { payment = payload; return { paymentIntentId: "pi_fixture", clientSecret: "fixture-client-secret", amount: payload.amount }; } },

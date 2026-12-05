@@ -50,7 +50,7 @@ function checkoutHarness(productOverrides = {}) {
       },
     },
     "../models/Orden": { create: async (payload) => { created = payload; return { ...payload, _id: ID, save: async () => {} }; }, updateOne: async () => ({}) },
-    "../middleware/firebaseAuth": { verificarFirebase: createFirebaseAuth(() => ({ verifyIdToken: async () => ({ uid: "verified-buyer", email: "buyer@example.test" }) })) },
+    "../middleware/firebaseAuth": { verificarFirebase: createFirebaseAuth(() => ({ verifyIdToken: async () => ({ uid: "verified-buyer", email: "buyer@example.test" }) }), async () => false) },
     "../controllers/ordenController": { crearOrdenYCheckoutStripe() {} },
     "../payments/stripeWebhookController": { procesarWebhookStripe() {} },
     "../payments/stripeService": { crearPaymentIntentMobile: async (payload) => { payment = payload; return { paymentIntentId: "pi_fixture", clientSecret: "fixture-client-secret", amount: payload.amount }; } },

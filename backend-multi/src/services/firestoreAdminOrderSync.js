@@ -188,10 +188,14 @@ async function syncFirestoreOrderFromAdmin({
     update.paymentStatus = appPaymentStatus;
   }
 
-  const batch = firestore.batch();
-  batch.set(refs.globalRef, update, { merge: true });
-  batch.set(refs.userRef, update, { merge: true });
-  await batch.commit();
+  const synced = await firestore.runTransaction(async tx => {
+    const lock = await tx.get(firestore.collection("accountDeletions").doc(refs.userId));
+    if (lock.exists) return false;
+    tx.set(refs.globalRef, update, { merge: true });
+    tx.set(refs.userRef, update, { merge: true });
+    return true;
+  });
+  if (!synced) return false;
 
   console.log("FIRESTORE ADMIN ORDER SYNC OK:", {
     orderId: refs.orderId,

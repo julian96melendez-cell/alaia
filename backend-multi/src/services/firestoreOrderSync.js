@@ -125,12 +125,15 @@ async function updateFirestoreOrderFromStripe({
     }),
   };
 
-  const batch = firestore.batch();
-
-  batch.set(found.globalOrderRef, update, { merge: true });
-  batch.set(found.userOrderRef, update, { merge: true });
-
-  await batch.commit();
+  const synced = await firestore.runTransaction(async tx => {
+    const ownerUid = found.userOrderRef.parent.parent.id;
+    const lock = await tx.get(firestore.collection("accountDeletions").doc(ownerUid));
+    if (lock.exists) return false;
+    tx.set(found.globalOrderRef, update, { merge: true });
+    tx.set(found.userOrderRef, update, { merge: true });
+    return true;
+  });
+  if (!synced) return false;
 
   console.log("FIRESTORE ORDER SYNC OK:", {
     orderId: found.orderId,

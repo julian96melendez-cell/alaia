@@ -268,7 +268,7 @@ app.use("/api/ordenes", ordenRoutes);
 app.use("/api/auth", authLimiter, authRoutes);
 // The first rollout only exposes the closed routes. Opening them requires a separate release.
 app.use("/api/mobile/account", authLimiter,
-  require("./src/routes/accountDeletionRoutes").createAccountDeletionRouter({ isEnabled: () => false }));
+  require("./src/routes/accountDeletionRoutes").createAccountDeletionRouter());
 app.use("/api/stripe", stripeRoutes);
 
 // Ruta pública para catálogo
