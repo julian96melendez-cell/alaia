@@ -8,21 +8,22 @@ const Usuario = require("../../src/models/Usuario");
 const { generarTokens } = require("../../src/services/authService");
 const { createExpressFirebaseLinkReviewRouter } = require("../../src/routes/expressFirebaseLinkReviewRoutes");
 
-const origin = "https://alaia-git-codex-qa-del-julian96melendez-1821s-projects.vercel.app";
-const email = "qa-link-express@example.invalid";
+const origin = "https://alaia-git-codex-qa-link-admin-julian96melendez-1821s-projects.vercel.app";
+const email = "qa-link-admin@example.invalid";
 
 async function mountLinkPreview(app) {
   if (process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== "true") return;
-  const password = process.env.QA_LINK_EXPRESS_PASSWORD;
+  const password = process.env.QA_LINK_ADMIN_PASSWORD;
   if (process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID !== "qa-5a-deletion-261204" ||
       process.env.CORS_ALLOWED_ORIGINS !== origin ||
       process.env.ACCOUNT_DELETION_API_ENABLED !== "false" ||
+      process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED !== "true" ||
       typeof password !== "string" || password.length < 24 ||
       !process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET) throw Error("Unexpected link-preview environment");
 
   let user = await Usuario.findOne({ email }).select("+password");
-  if (!user) user = await Usuario.create({ nombre: "Cuenta web de prueba", email, password });
-  if (!await user.compararPassword(password)) throw Error("Synthetic Express fixture mismatch");
+  if (!user) user = await Usuario.create({ nombre: "Administrador de prueba", email, password, rol: "admin" });
+  if (user.rol !== "admin" || !await user.compararPassword(password)) throw Error("Synthetic Express fixture mismatch");
   const privateApi = express.Router();
   privateApi.use((req, res, next) => req.get("Origin") === origin ? next() : res.sendStatus(403));
   privateApi.use(cors({ origin, credentials: true, methods: ["GET", "POST"], allowedHeaders: ["Content-Type"] }));

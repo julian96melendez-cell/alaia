@@ -14,6 +14,8 @@ const keys = body => Object.keys(body || {}).sort().join(",");
 function createExpressFirebaseLinkReviewRouter({
   enabled = isEnabled,
   protect = require("../middleware/auth").proteger,
+  adminOnly = require("../middleware/auth").soloAdmin,
+  adminEnabled = () => process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED === "true",
   allowOrigin = (req, res) => allowCookieWrite(req, res, true),
   getStore = () => createExpressFirebaseLinkStore(require("../config/firebaseAdmin").firestore),
   getProofs = expressSession => createExpressFirebaseLinkAuth({
@@ -38,6 +40,35 @@ function createExpressFirebaseLinkReviewRouter({
   router.use((req, res, next) => {
     if (allowOrigin(req, res)) next();
   });
+
+  const reviewer = express.Router();
+  reviewer.use((_req, res, next) => {
+    if (adminEnabled() !== true) return res.status(503).json({ ok: false, code: "LINK_REVIEW_UNAVAILABLE" });
+    next();
+  });
+  reviewer.use(adminOnly);
+  reviewer.get("/cases", async (_req, res) => {
+    try { res.json({ ok: true, cases: await getStore().listPending() }); }
+    catch { res.status(503).json({ ok: false, code: "LINK_REVIEW_UNAVAILABLE" }); }
+  });
+  reviewer.post("/cases/:id/decision", async (req, res) => {
+    if (keys(req.body) !== "checkedAt,decision,firebaseUid,reason") {
+      return res.status(400).json({ ok: false, code: "INVALID_REVIEW_DECISION" });
+    }
+    const { checkedAt, decision, firebaseUid, reason } = req.body;
+    try {
+      const result = await getStore().decide({
+        expressUserId: req.params.id, reviewerId: req.usuarioId, checkedAt, decision, firebaseUid, reason,
+      });
+      res.json({ ok: true, ...result });
+    } catch (error) {
+      const status = error?.message === "INVALID_REVIEW_DECISION" ? 400
+        : error?.message === "LINK_REVIEW_NOT_FOUND" ? 404
+        : error?.message === "LINK_REVIEW_CONFLICT" ? 409 : 503;
+      res.status(status).json({ ok: false, code: status === 503 ? "LINK_REVIEW_UNAVAILABLE" : error.message });
+    }
+  });
+  router.use("/admin", reviewer);
 
   function handle(action) {
     return async (req, res) => {
