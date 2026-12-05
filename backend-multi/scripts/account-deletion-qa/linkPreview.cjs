@@ -1,6 +1,7 @@
 "use strict";
 
 const express = require("express");
+const { createHash } = require("node:crypto");
 const cors = require("cors");
 const bcrypt = require("bcryptjs");
 const cookieParser = require("cookie-parser");
@@ -15,28 +16,35 @@ const fixtureEmails = groups.map(group => `qa-scoped-full-${group}@example.inval
 
 async function mountLinkPreview(app) {
   if (process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED !== "true") return;
+  const reviewerId = process.env.EXPRESS_FIREBASE_LINK_REVIEWER_ID;
   const passwords = JSON.parse(process.env.QA_LINK_PARTICIPANT_PASSWORD || "{}");
   if (process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID !== "qa-5a-deletion-261204" ||
       !/^https:\/\/(?:alaia|5a-cuenta)-[a-z0-9]+-julian96melendez-1821s-projects\.vercel\.app$/.test(origin) ||
       process.env.ACCOUNT_DELETION_API_ENABLED !== "false" ||
       process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED !== "true" ||
       process.env.EXPRESS_FIREBASE_ORDER_REVIEW_ENABLED !== "false" ||
+      !/^[a-f0-9]{24}$/.test(reviewerId || "") ||
       groups.some(group => typeof passwords[group] !== "string" || passwords[group].length < 24) ||
       new Set(groups.map(group => passwords[group])).size !== groups.length ||
       !process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET) throw Error("Unexpected link-preview environment");
 
   const users = new Map();
   for (const [index, email] of fixtureEmails.entries()) {
-    const password = passwords[groups[index]];
-    let user = await Usuario.findOne({ email }).select("+password");
-    if (!user) user = await Usuario.create({ nombre: "Cuenta web de prueba", email, password, rol: "admin" });
-    if (user.rol !== "admin" || !await user.compararPassword(password)) throw Error("Synthetic Express fixture mismatch");
+    const group = groups[index];
+    const password = passwords[group];
+    // Instance-local MongoDB starts empty on every deploy. Key fixtures by test
+    // run and role so a restart keeps the Express ID used in Firestore.
+    const id = createHash("sha256").update(`5a-qa-link:${reviewerId}:${group}`).digest("hex").slice(0, 24);
+    let user = await Usuario.findById(id).select("+password");
+    if (!user) user = await Usuario.create({ _id: id, nombre: "Cuenta web de prueba", email, password, rol: "admin" });
+    if (user.email !== email || user.rol !== "admin" || !await user.compararPassword(password)) {
+      throw Error("Synthetic Express fixture mismatch");
+    }
     users.set(email, user);
   }
   const invitedIds = fixtureEmails.slice(0, 2).map(email => String(users.get(email)._id)).join(",");
-  const reviewerId = process.env.EXPRESS_FIREBASE_LINK_REVIEWER_ID;
   const reviewerPassword = process.env.QA_LINK_REVIEWER_PASSWORD;
-  if (!/^[a-f0-9]{24}$/.test(reviewerId || "") || invitedParticipant(reviewerId, invitedIds) ||
+  if (invitedParticipant(reviewerId, invitedIds) ||
       typeof reviewerPassword !== "string" || reviewerPassword.length < 24 ||
       Object.values(passwords).includes(reviewerPassword) || await Usuario.exists({ _id: reviewerId })) {
     throw Error("Expected a separate reviewer with no general Express account");
