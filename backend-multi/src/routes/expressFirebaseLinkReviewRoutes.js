@@ -10,7 +10,7 @@ const { createExpressFirebaseReviewerSession } = require("../services/expressFir
 const { rateLimit } = require("express-rate-limit");
 const hash = value => createHash("sha256").update(value).digest("hex");
 const isEnabled = () => process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED === "true" &&
-  process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID === "shiboapp-7ec65" &&
+  process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID === "qa-5a-deletion-261204" &&
   process.env.ACCOUNT_DELETION_API_ENABLED === "false";
 const keys = body => Object.keys(body || {}).sort().join(",");
 const expressId = /^[a-f0-9]{24}$/;
