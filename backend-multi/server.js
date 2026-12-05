@@ -266,6 +266,8 @@ app.use("/api/ordenes/admin/reconciliation", (req, res, next) => {
 });
 app.use("/api/ordenes", ordenRoutes);
 app.use("/api/auth", authLimiter, authRoutes);
+app.use("/api/express-firebase-link-review", authLimiter,
+  require("./src/routes/expressFirebaseLinkReviewRoutes").createExpressFirebaseLinkReviewRouter());
 // The first rollout only exposes the closed routes. Opening them requires a separate release.
 app.use("/api/mobile/account", authLimiter,
   require("./src/routes/accountDeletionRoutes").createAccountDeletionRouter());
