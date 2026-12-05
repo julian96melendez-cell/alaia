@@ -6,6 +6,8 @@ const { allowCookieWrite } = require("../middleware/cookieWriteOrigin");
 const { createExpressFirebaseLinkReview } = require("../services/expressFirebaseLinkReview");
 const { createExpressFirebaseLinkAuth } = require("../services/expressFirebaseLinkAuth");
 const { createExpressFirebaseLinkStore } = require("../services/expressFirebaseLinkStore");
+const { createExpressFirebaseReviewerSession } = require("../services/expressFirebaseReviewerSession");
+const { rateLimit } = require("express-rate-limit");
 const hash = value => createHash("sha256").update(value).digest("hex");
 const isEnabled = () => process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED === "true" &&
   process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID === "shiboapp-7ec65" &&
@@ -24,9 +26,7 @@ function createExpressFirebaseLinkReviewRouter({
   enabled = isEnabled,
   protect = require("../middleware/auth").proteger,
   canParticipate = invitedParticipant,
-  isReviewDelegate = id => typeof id === "string" && expressId.test(id) &&
-    id === process.env.EXPRESS_FIREBASE_LINK_REVIEWER_ID,
-  adminOnly = require("../middleware/auth").soloAdmin,
+  reviewerSession = createExpressFirebaseReviewerSession({ canParticipate }),
   adminEnabled = () => process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED === "true",
   allowOrigin = (req, res) => allowCookieWrite(req, res, true),
   getStore = () => createExpressFirebaseLinkStore(require("../config/firebaseAdmin").firestore),
@@ -44,14 +44,13 @@ function createExpressFirebaseLinkReviewRouter({
     if (enabled() !== true) return res.status(503).json({ ok: false, code: "LINK_REVIEW_UNAVAILABLE" });
     next();
   });
-  router.use(protect);
   function participantOnly(req, res, next) {
     if (canParticipate(req.usuarioId) !== true) {
       return res.status(403).json({ ok: false, code: "LINK_REVIEW_INVITATION_REQUIRED" });
     }
     next();
   }
-  router.get("/", participantOnly, (req, res) => res.json({
+  router.get("/", protect, participantOnly, (req, res) => res.json({
     ok: true,
     expressEmail: typeof req.usuario?.email === "string" ? req.usuario.email : null,
   }));
@@ -64,13 +63,8 @@ function createExpressFirebaseLinkReviewRouter({
     if (adminEnabled() !== true) return res.status(503).json({ ok: false, code: "LINK_REVIEW_UNAVAILABLE" });
     next();
   });
-  reviewer.use(adminOnly);
-  reviewer.use((req, res, next) => {
-    if (isReviewDelegate(req.usuarioId) !== true || canParticipate(req.usuarioId)) {
-      return res.status(403).json({ ok: false, code: "LINK_REVIEW_INDEPENDENT_REVIEWER_REQUIRED" });
-    }
-    next();
-  });
+  reviewer.post("/session", rateLimit({ windowMs: 60_000, limit: 5 }), reviewerSession.login);
+  reviewer.use(reviewerSession.protect);
   reviewer.get("/cases", async (_req, res) => {
     try {
       const cases = await getStore().listPending();
@@ -88,7 +82,7 @@ function createExpressFirebaseLinkReviewRouter({
     const { checkedAt, decision, firebaseUid, reason } = req.body;
     try {
       const result = await getStore().decide({
-        expressUserId: req.params.id, reviewerId: req.usuarioId, checkedAt, decision, firebaseUid, reason,
+        expressUserId: req.params.id, reviewerId: req.linkReviewerId, checkedAt, decision, firebaseUid, reason,
       });
       res.json({ ok: true, ...result });
     } catch (error) {
@@ -120,13 +114,13 @@ function createExpressFirebaseLinkReviewRouter({
     };
   }
 
-  router.post("/start", participantOnly, handle(async ({ req, res, flow, browserBinding }) => {
+  router.post("/start", protect, participantOnly, handle(async ({ req, res, flow, browserBinding }) => {
     if (keys(req.body)) throw Error("INVALID_LINK_REQUEST");
     const challenge = await flow.start({ browserBinding, expressUserId: req.usuarioId });
     res.status(201).json({ ok: true, challenge });
   }));
 
-  router.post("/submit", participantOnly, handle(async ({ req, res, flow, store, browserBinding }) => {
+  router.post("/submit", protect, participantOnly, handle(async ({ req, res, flow, store, browserBinding }) => {
     const { challenge, expressPassword, firebaseToken } = req.body || {};
     if (keys(req.body) !== "challenge,expressPassword,firebaseToken" ||
         typeof challenge !== "string" || !/^[a-f0-9]{64}$/.test(challenge) ||
