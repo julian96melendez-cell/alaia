@@ -11,6 +11,14 @@
     {
       "source": "/login",
       "destination": "/index.html"
+    },
+    {
+      "source": "/verificar-cuentas",
+      "destination": "/verificar-cuentas.html"
+    },
+    {
+      "source": "/verificar-cuentas/entrada",
+      "destination": "/verificar-cuentas/entrada.html"
     }
   ]
 }

@@ -124,6 +124,6 @@ exports.incrementarTokenVersion = async (usuarioId) => {
   return Usuario.findByIdAndUpdate(
     usuarioId,
     { $inc: { tokenVersion: 1 } },
-    { new: true }
+    { returnDocument: "after" }
   ).select("+tokenVersion");
 };

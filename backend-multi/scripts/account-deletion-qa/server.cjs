@@ -63,6 +63,7 @@ async function start() {
         },
       }),
     }));
+  await require("./linkPreview.cjs").mountLinkPreview(app);
   app.listen(Number(process.env.PORT || 10000), '0.0.0.0');
 }
 

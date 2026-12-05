@@ -1,7 +1,9 @@
 "use strict";
 
 const Usuario = require("../models/Usuario");
+const { isReconciliationRequest, reconciliationErrorLog } = require("./reconciliationLogging");
 const { verificarAccessToken } = require("../services/authService");
+const { allowCookieWrite } = require("./cookieWriteOrigin");
 
 const ACCESS_COOKIE_NAME =
   process.env.ACCESS_COOKIE_NAME || "alaia_access_token";
@@ -103,6 +105,8 @@ async function proteger(req, res, next) {
       return send401(res, "Token inválido", reqId);
     }
 
+    if (!allowCookieWrite(req, res, !getTokenFromAuthorizationHeader(req))) return;
+
     const usuario = await Usuario.findById(userId).select(
       "+tokenVersion +lockedUntil -password"
     );
@@ -140,10 +144,14 @@ async function proteger(req, res, next) {
 
     return next();
   } catch (err) {
-    console.error("❌ Auth middleware error:", {
-      reqId,
-      message: err?.message,
-    });
+    if (isReconciliationRequest(req)) {
+      console.error(reconciliationErrorLog(req, 401, { publicCode: "REVIEW_AUTH_ERROR" }));
+    } else {
+      console.error("❌ Auth middleware error:", {
+        reqId,
+        message: err?.message,
+      });
+    }
 
     return send401(res, "No autenticado", reqId);
   }
