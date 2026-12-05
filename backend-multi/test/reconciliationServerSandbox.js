@@ -51,6 +51,16 @@ function startServerSandbox({ env, state, routerModule, business, cases, audits,
       if (state.mainError) throw state.mainError; connection.readyState = 1; events.push('main:ready');
     },
     './src/routes/adminReconciliationRoutes': routerModule,
+    './src/routes/accountDeletionRoutes': (() => {
+      const { createAccountDeletionRouter } = require('../src/routes/accountDeletionRoutes');
+      return {
+        createAccountDeletionRouter: options => createAccountDeletionRouter({
+          ...options,
+          getAuth: () => assert.fail('The closed rollout must not initialize Firebase Auth'),
+          getService: () => assert.fail('The closed rollout must not initialize deletion persistence'),
+        }),
+      };
+    })(),
     './src/services/reconciliationReaderLifecycle': { createReconciliationReaderLifecycle() {
       owner = createReconciliationReaderLifecycle({ env, createReader: options => {
         state.reader = createNativeReconciliationReader({ ...options, driver: driver.driver }); return state.reader;

@@ -266,6 +266,9 @@ app.use("/api/ordenes/admin/reconciliation", (req, res, next) => {
 });
 app.use("/api/ordenes", ordenRoutes);
 app.use("/api/auth", authLimiter, authRoutes);
+// The first rollout only exposes the closed routes. Opening them requires a separate release.
+app.use("/api/mobile/account", authLimiter,
+  require("./src/routes/accountDeletionRoutes").createAccountDeletionRouter({ isEnabled: () => false }));
 app.use("/api/stripe", stripeRoutes);
 
 // Ruta pública para catálogo

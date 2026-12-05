@@ -281,3 +281,15 @@ test('sandbox teardown: both modes restore host APIs/env/signals and leave no fi
   assert.deepEqual(['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal)), signals);
   assert.deepEqual([Module._load, net.Socket.prototype.connect, net.Server.prototype.listen, dns.resolveSrv, fs.readFileSync, fs.promises.open, children.spawn, console.error], originals);
 });
+
+test('full Express sandbox: the initial rollout blocks deletion and recovery', async t => {
+  const h = await fixture(t, { integrated: true });
+  for (const path of ['/api/mobile/account/deletion', '/api/mobile/account/deletion/resume']) {
+    const response = await h.request('POST', '', {
+      path, session: null, body: { confirmation: true, receipt: 'a'.repeat(64) },
+    });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.deepEqual(response.body, { ok: false, code: 'ACCOUNT_DELETION_API_DISABLED' });
+  }
+});
