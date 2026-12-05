@@ -1,0 +1,99 @@
+"use strict";
+const crypto = require("node:crypto");
+const { publicState } = require("./accountDeletionStore");
+const validReceipt = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const digest = value => crypto.createHash("sha256").update(value).digest("hex");
+function createAccountDeletionService({ store, data, auth, canRun, now = Date.now }) {
+  async function advance(uid, automatic = false) {
+    const owner = crypto.randomUUID(), job = await store.claim(uid, owner, now(), { automatic });
+    if (!job) return publicState(await store.get(uid));
+    let stage = job.status;
+    const finish = async (status, code) => {
+      await store.checkpoint(uid, owner, status, code, now());
+      return publicState(await store.get(uid));
+    };
+    try {
+      // Pending financial coordination is deliberately not improvised. This
+      // feature remains usable with finance OFF; enabling finance needs review.
+      if (!canRun()) return await finish(stage, "FINANCIAL_COORDINATION_REVIEW");
+      if (stage !== "identity_pending") {
+        const result = await data.purge(uid, { owner, now });
+        if (result.review) return await finish("review_required", result.review);
+        if (!result.done) return await finish("cleaning", "DELETION_PENDING");
+        // Durable boundary before the irreversible Auth operation.
+        await store.checkpoint(uid, owner, "identity_pending", "DELETION_PENDING", now());
+        return await advance(uid, automatic);
+      }
+      const review = await data.review(uid);
+      if (review) return await finish("review_required", review);
+      if (!canRun()) return await finish(stage, "FINANCIAL_COORDINATION_REVIEW");
+      // A slow inventory must not let an expired worker delete an identity.
+      await store.renewIdentityLease(uid, owner, now());
+      try { await auth.revokeRefreshTokens(uid); }
+      catch (e) { if (e.code !== "auth/user-not-found") throw e; }
+      await store.renewIdentityLease(uid, owner, now());
+      if (!canRun()) return await finish(stage, "FINANCIAL_COORDINATION_REVIEW");
+      try { await auth.deleteUser(uid); }
+      catch (e) { if (e.code !== "auth/user-not-found") throw e; }
+      return await finish("completed", "DELETION_COMPLETED");
+    } catch {
+      // Persist a retryable state; never expose SDK messages or assume success.
+      try { return await finish(stage, "DELETION_RETRY_REQUIRED"); }
+      catch { return { status: "pending", code: "DELETION_RETRY_REQUIRED" }; }
+    }
+  }
+  return {
+    // Trusted in-process executor only. Never mounted as an HTTP endpoint.
+    async processPending() {
+      const summary = { scanned: 0, completed: 0, pending: 0, errors: 0, paused: false };
+      if (!canRun()) return { ...summary, paused: true };
+      for (const stage of ["requested", "cleaning", "identity_pending"]) {
+        const candidates = await store.nextCandidates(stage);
+        for (const uid of candidates) {
+          if (!canRun()) return { ...summary, paused: true };
+          summary.scanned++;
+          try {
+            const state = await advance(uid, true);
+            summary[state.status === "completed" ? "completed" : "pending"]++;
+          } catch { summary.errors++; }
+        }
+      }
+      return summary;
+    },
+    async request(uid, receipt) {
+      if (!validReceipt(receipt)) throw Error("Invalid receipt");
+      await store.request(uid, digest(receipt), now());
+      return advance(uid);
+    },
+    async resume(receipt) {
+      if (!validReceipt(receipt)) return null;
+      const job = await store.findReceipt(digest(receipt));
+      if (!job) return null;
+      return advance(job.uid);
+    },
+  };
+}
+let instance;
+function getAccountDeletionService() {
+  if (!instance) {
+    const { admin, firestore } = require("../config/firebaseAdmin");
+    const { createDeletionStore } = require("./accountDeletionStore");
+    const { createDeletionData } = require("./accountDeletionData");
+    const { financialOperationsEnabled } = require("../config/financialOperations");
+    const auth = admin.auth();
+    instance = createAccountDeletionService({ store: createDeletionStore(firestore), auth,
+      data: createDeletionData({ db: firestore, auth,
+        mongoOrderInventoryVerified: require("./accountDeletionMongoGuard").createMongoOrderInventoryGuard({
+          getConnection: () => require("mongoose").connection,
+          getOrderModel: () => require("../models/Orden"),
+        }),
+        hasMongoOrders: async uid => Boolean(await require("../models/Orden").exists({ firebaseUserId: uid })),
+      }), canRun: () => !financialOperationsEnabled() });
+  }
+  return instance;
+}
+async function accountDeletionBlocked(uid) {
+  const { firestore } = require("../config/firebaseAdmin");
+  return (await firestore.collection("accountDeletions").doc(uid).get()).exists;
+}
+module.exports = { createAccountDeletionService, getAccountDeletionService, accountDeletionBlocked, validReceipt };

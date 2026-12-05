@@ -2,6 +2,7 @@
 
 const mongoose = require("mongoose");
 const Counter = require("./Counter");
+const { consumeStripePaidAuthorization, assertFulfillmentAllowed } = require("../services/orderInvariants");
 
 // ============================================================
 // Utils
@@ -481,6 +482,26 @@ const HistorialSchema = new mongoose.Schema(
 // ============================================================
 const OrdenSchema = new mongoose.Schema(
   {
+    reconciliationReviewFence: { type: String, select: false },
+    // Only new managed checkout orders populate these fields. Historical orders remain untouched.
+    checkoutIntent: {
+      keyHash: { type: String, default: "" },
+      fingerprint: { type: String, default: "" },
+      stripeCorrelation: { type: String, default: "", select: false },
+      state: { type: String, enum: ["preparing", "ready", "completed", "terminal"], default: "preparing" },
+      stripeAttemptStartedAt: { type: Date, default: null },
+    },
+    inventoryReservation: {
+      state: { type: String, enum: ["none", "reserved", "consumed", "released", "reconciliation_required"], default: "none" },
+      reservedAt: { type: Date, default: null },
+      expiresAt: { type: Date, default: null },
+      consumedAt: { type: Date, default: null },
+      releasedAt: { type: Date, default: null },
+      releaseReason: { type: String, default: "" },
+      needsReconciliation: { type: Boolean, default: false },
+      reconciliationReason: { type: String, default: "" },
+      lines: [{ _id: false, producto: { type: mongoose.Schema.Types.ObjectId, ref: "Producto" }, cantidad: { type: Number, min: 1, max: 100 } }],
+    },
     orderNumber: {
       type: Number,
       index: true,
@@ -760,8 +781,8 @@ source: {
     versionKey: "__v",
     optimisticConcurrency: true,
     minimize: false,
-    toJSON: { virtuals: true },
-    toObject: { virtuals: true },
+    toJSON: { virtuals: true, transform: (_doc, ret) => { delete ret.checkoutIntent; return ret; } },
+    toObject: { virtuals: true, transform: (_doc, ret) => { delete ret.checkoutIntent; return ret; } },
   }
 );
 
@@ -774,8 +795,6 @@ OrdenSchema.virtual("totalComisiones")
     this.comisionTotal = value;
   });
 OrdenSchema.index({ firebaseUserId: 1, createdAt: -1 });
-OrdenSchema.index({ firestoreOrderId: 1 });
-OrdenSchema.index({ mobileOrderRef: 1 });
 OrdenSchema.index({ source: 1, createdAt: -1 });
 OrdenSchema.virtual("totalNetoVendedores")
   .get(function () {
@@ -788,11 +807,11 @@ OrdenSchema.virtual("totalNetoVendedores")
 // ============================================================
 // Auto increment
 // ============================================================
-async function nextOrderNumber() {
+async function nextOrderNumber(session) {
   const doc = await Counter.findOneAndUpdate(
     { key: "order" },
     { $inc: { seq: 1 } },
-    { new: true, upsert: true }
+    { returnDocument: "after", upsert: true, ...(session ? { session } : {}) }
   ).lean();
 
   return doc.seq;
@@ -882,11 +901,7 @@ function shouldBlockPayoutByPaymentStatus(estadoPago) {
 // ============================================================
 OrdenSchema.pre("validate", async function () {
   if (this.isNew && !this.orderNumber) {
-    try {
-      this.orderNumber = await nextOrderNumber();
-    } catch {
-      this.orderNumber = undefined;
-    }
+    this.orderNumber = await nextOrderNumber(this.$session());
   }
 
   const items = Array.isArray(this.items) ? this.items : [];
@@ -1073,9 +1088,21 @@ OrdenSchema.methods.getBreakdownPorVendedor = function () {
   return out;
 };
 
+// A durable claim without an acknowledged local confirmation is never retryable.
+OrdenSchema.methods.hasPayoutUncertainty = function () {
+  const history = this.historial || [];
+  const confirmed = new Set(history.map(h => h.estado));
+  return history.some(h => String(h.estado).startsWith("payout_obligation_") &&
+    !String(h.estado).endsWith("_confirmed") && !confirmed.has(`${h.estado}_confirmed`)) ||
+    (this.vendedorPayouts || []).some(p => p.status === "procesando" ||
+      p.meta?.outcome === "uncertain" ||
+      (p.status !== "pagado" && (p.processingAt || p.stripeTransferId)));
+};
+
 OrdenSchema.methods.isPayoutEligible = function () {
   if (this.payoutPolicy !== "escrow_delivered_hold") return false;
-  if (this.payoutBlocked) return false;
+  if (this.payoutBlocked || this.inventoryReservation?.needsReconciliation === true ||
+      this.inventoryReservation?.state === "reconciliation_required" || this.hasPayoutUncertainty()) return false;
   if (this.estadoPago !== "pagado") return false;
   if (this.estadoFulfillment !== "entregado") return false;
 
@@ -1167,6 +1194,7 @@ OrdenSchema.methods.setEstadoFulfillment = function (
     throw new Error(`estadoFulfillment inválido: ${to}`);
   }
 
+  assertFulfillmentAllowed(this, to);
   const from = this.estadoFulfillment;
   if (from && !canTransition(FUL_TRANSITIONS, from, to)) {
     throw new Error(`Transición fulfillment inválida: ${from} -> ${to}`);
@@ -1235,7 +1263,8 @@ OrdenSchema.pre("save", function () {
     const from = this.$locals?.prevEstadoPago ?? null;
     const to = this.estadoPago;
 
-    if (from && !canTransition(PAGO_TRANSITIONS, from, to)) {
+    const trustedLatePayment = consumeStripePaidAuthorization(this) && from === "fallido" && to === "pagado";
+    if (from && !canTransition(PAGO_TRANSITIONS, from, to) && !trustedLatePayment) {
       throw new Error(`Transición estadoPago inválida: ${from} -> ${to}`);
     }
 
@@ -1268,6 +1297,7 @@ OrdenSchema.pre("save", function () {
   }
 
   if (this.isModified("estadoFulfillment")) {
+    assertFulfillmentAllowed(this, this.estadoFulfillment);
     const from = this.$locals?.prevEstadoFulfillment ?? null;
     const to = this.estadoFulfillment;
 
@@ -1395,6 +1425,8 @@ OrdenSchema.statics.findPayoutEligible = function ({ limit = 50, skip = 0 } = {}
   return this.find({
     payoutPolicy: "escrow_delivered_hold",
     payoutBlocked: false,
+    "inventoryReservation.needsReconciliation": { $ne: true },
+    "inventoryReservation.state": { $ne: "reconciliation_required" },
     estadoPago: "pagado",
     estadoFulfillment: "entregado",
     payoutEligibleAt: { $ne: null, $lte: new Date() },
@@ -1430,7 +1462,6 @@ OrdenSchema.index({
   "vendedorPayouts.status": 1,
   createdAt: -1,
 });
-OrdenSchema.index({ "vendedorPayouts.stripeTransferId": 1 });
 
 OrdenSchema.index({ payoutPolicy: 1, payoutBlocked: 1, payoutEligibleAt: 1 });
 OrdenSchema.index({ payoutEligibleAt: 1, payoutReleasedAt: 1 });
@@ -1438,4 +1469,12 @@ OrdenSchema.index({ payoutEligibleAt: 1, payoutReleasedAt: 1 });
 // ============================================================
 // Export
 // ============================================================
-module.exports = mongoose.model("Orden", OrdenSchema);
+require("../services/financialQueryGuard").installFinancialQueryGuard(OrdenSchema);
+const OrdenModel = mongoose.model("Orden", OrdenSchema);
+const originalBulkWrite = OrdenModel.bulkWrite;
+OrdenModel.bulkWrite = function (operations, options) {
+  try { require("../services/financialQueryGuard").assertSafeBulk(operations); }
+  catch (err) { return Promise.reject(err); }
+  return originalBulkWrite.call(this, operations, options);
+};
+module.exports = OrdenModel;
