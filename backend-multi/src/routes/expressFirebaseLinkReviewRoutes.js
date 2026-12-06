@@ -15,19 +15,17 @@ const isEnabled = () => process.env.EXPRESS_FIREBASE_LINK_REVIEW_ENABLED === "tr
 const keys = body => Object.keys(body || {}).sort().join(",");
 const expressId = /^[a-f0-9]{24}$/;
 
-function invitedParticipant(id, configuration = process.env.EXPRESS_FIREBASE_LINK_INVITED_IDS) {
-  if (typeof id !== "string" || !expressId.test(id) || typeof configuration !== "string") return false;
-  const ids = configuration.split(",").map(value => value.trim());
-  return ids.length === 2 && new Set(ids).size === 2 && ids.every(value => expressId.test(value)) &&
-    ids.includes(id);
+function configuredParticipantId(configuration = process.env.EXPRESS_FIREBASE_LINK_INVITED_IDS) {
+  if (typeof configuration !== "string") return null;
+  const id = configuration.trim();
+  return expressId.test(id) ? id : null;
 }
 
 function createExpressFirebaseLinkReviewRouter({
   enabled = isEnabled,
   protect = require("../middleware/auth").proteger,
-  canParticipate = invitedParticipant,
-  reviewerSession = createExpressFirebaseReviewerSession({ canParticipate }),
-  participantLogin = require("../controllers/authController").createPrivateLinkLogin(canParticipate),
+  getParticipantId = configuredParticipantId,
+  reviewerSession = createExpressFirebaseReviewerSession({ getParticipantId }),
   adminEnabled = () => process.env.EXPRESS_FIREBASE_LINK_ADMIN_REVIEW_ENABLED === "true",
   allowOrigin = (req, res) => allowCookieWrite(req, res, true),
   getStore = () => createExpressFirebaseLinkStore(require("../config/firebaseAdmin").firestore),
@@ -39,10 +37,12 @@ function createExpressFirebaseLinkReviewRouter({
   }),
   now = Date.now,
 } = {}) {
+  const canParticipate = id => typeof id === "string" && id === getParticipantId();
+  const participantLogin = require("../controllers/authController").createPrivateLinkLogin(canParticipate);
   const router = express.Router();
   router.use((_req, res, next) => {
     res.set("Cache-Control", "no-store");
-    if (enabled() !== true) return res.status(503).json({ ok: false, code: "LINK_REVIEW_UNAVAILABLE" });
+    if (enabled() !== true || !getParticipantId()) return res.status(503).json({ ok: false, code: "LINK_REVIEW_UNAVAILABLE" });
     next();
   });
   function participantOnly(req, res, next) {
@@ -78,8 +78,8 @@ function createExpressFirebaseLinkReviewRouter({
   reviewer.use(reviewerSession.protect);
   reviewer.get("/cases", async (_req, res) => {
     try {
-      const cases = await getStore().listPending();
-      res.json({ ok: true, cases: cases.filter(item => canParticipate(item.expressUserId)) });
+      const cases = await getStore().listPendingFor(getParticipantId());
+      res.json({ ok: true, cases });
     }
     catch { res.status(503).json({ ok: false, code: "LINK_REVIEW_UNAVAILABLE" }); }
   });
@@ -146,4 +146,4 @@ function createExpressFirebaseLinkReviewRouter({
   return router;
 }
 
-module.exports = { createExpressFirebaseLinkReviewRouter, invitedParticipant };
+module.exports = { createExpressFirebaseLinkReviewRouter, configuredParticipantId };

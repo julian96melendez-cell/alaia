@@ -15,7 +15,7 @@ function createExpressFirebaseReviewerSession({
     .collection("expressFirebaseLinkReviewers").doc(id).get()).data(),
   getReviewerId = () => process.env.EXPRESS_FIREBASE_LINK_REVIEWER_ID,
   getSecret = () => process.env.JWT_SECRET,
-  canParticipate,
+  getParticipantId,
   now = Date.now,
 } = {}) {
   function key() {
@@ -25,9 +25,13 @@ function createExpressFirebaseReviewerSession({
   }
 
   async function assignment(id) {
-    if (typeof id !== "string" || !ID.test(id) || id !== getReviewerId() || canParticipate(id)) return null;
+    const participantId = getParticipantId();
+    if (typeof id !== "string" || !ID.test(id) || id !== getReviewerId() ||
+        typeof participantId !== "string" || !ID.test(participantId) || id === participantId) return null;
     const record = await getAssignment(id);
     return record?.active === true && record.emailVerified === true &&
+      Array.isArray(record.allowedExpressIds) && record.allowedExpressIds.length === 1 &&
+      record.allowedExpressIds[0] === participantId &&
       typeof record.email === "string" && typeof record.passwordHash === "string" &&
       Number.isSafeInteger(record.version) && Number.isSafeInteger(record.assignedUntil) &&
       record.assignedUntil > now() ? record : null;

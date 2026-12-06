@@ -1,7 +1,6 @@
 "use strict";
 
 const MAX_ATTEMPTS = 5;
-const MAX_REVIEW_CASES = 50;
 const EXPRESS_ID = /^[a-f0-9]{24}$/;
 const safeUid = uid => typeof uid === "string" && /^[^\s\/\x00-\x1f\x7f]{1,128}$/.test(uid);
 
@@ -58,15 +57,15 @@ function createExpressFirebaseLinkStore(db, now = Date.now) {
         return { status: "pending_review" };
       });
     },
-    async listPending() {
-      const snapshot = await cases.where("status", "==", "pending_review").limit(MAX_REVIEW_CASES).get();
-      return snapshot.docs.map(doc => {
-        const value = doc.data();
-        if (!EXPRESS_ID.test(doc.id) || value.expressUserId !== doc.id ||
-            !safeUid(value.firebaseUid) || !Number.isSafeInteger(value.checkedAt) ||
-            value.status !== "pending_review") throw Error("LINK_REVIEW_UNAVAILABLE");
-        return { expressUserId: doc.id, firebaseUid: value.firebaseUid, checkedAt: value.checkedAt };
-      }).sort((a, b) => a.checkedAt - b.checkedAt);
+    async listPendingFor(expressUserId) {
+      if (typeof expressUserId !== "string" || !EXPRESS_ID.test(expressUserId)) throw Error("LINK_REVIEW_UNAVAILABLE");
+      const doc = await cases.doc(expressUserId).get();
+      if (!doc.exists) return [];
+      const value = doc.data();
+      if (value.status !== "pending_review") return [];
+      if (value.expressUserId !== doc.id || !safeUid(value.firebaseUid) ||
+          !Number.isSafeInteger(value.checkedAt)) throw Error("LINK_REVIEW_UNAVAILABLE");
+      return [{ expressUserId: doc.id, firebaseUid: value.firebaseUid, checkedAt: value.checkedAt }];
     },
     async decide({ expressUserId, firebaseUid, checkedAt, reviewerId, decision, reason }) {
       if (!EXPRESS_ID.test(expressUserId || "") || !EXPRESS_ID.test(reviewerId || "") ||
