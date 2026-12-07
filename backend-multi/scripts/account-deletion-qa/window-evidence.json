@@ -1,0 +1,8 @@
+{
+  "tipo": "fixture-sintetica",
+  "orderId": "6b1650e042d093901215bb21",
+  "ownerExpressId": "6b1650e042d093901215bb22",
+  "cuentaExcluida": "qa-5a-launch-eligible-a1728ceefecd",
+  "cuentaSinExclusion": "qa-5a-launch-review-a1728ceefecd",
+  "origen": "Pedido y propietario Express creados exclusivamente para esta prueba. La fixture solo acredita exclusión para la cuenta elegible."
+}

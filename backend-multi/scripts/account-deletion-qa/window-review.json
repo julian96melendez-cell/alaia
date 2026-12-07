@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "firebaseProject": "qa-5a-deletion-261204",
+  "mongoDatabase": "5a_account_deletion_qa",
+  "accounts": {
+    "qa-5a-launch-eligible-a1728ceefecd": {
+      "createdAt": "2026-12-07T06:22:28.809Z",
+      "excludedOrders": [
+        {
+          "orderId": "6b1650e042d093901215bb21",
+          "snapshotSha256": "d7cf230dece831db63a5c44b933063eafa6861a8077dde88306abe7febb5d888",
+          "evidenceSha256": "85444a229d8d9225bfe5e74f2fe3f9aeb8dfb54769b6a2157f3c9aa0a190d85b"
+        }
+      ]
+    }
+  }
+}

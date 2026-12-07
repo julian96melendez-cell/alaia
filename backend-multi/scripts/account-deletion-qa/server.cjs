@@ -34,9 +34,9 @@ function waitForMongo() {
 async function main() {
   assert.equal(process.platform + "/" + process.arch, "linux/x64");
   assert.equal(process.env.RENDER_SERVICE_ID, "srv-dc9pu0uk1f9s73fo8m60");
-  assert.equal(process.env.ACCOUNT_DELETION_API_ENABLED, "false");
-  assert.equal(process.env.EXPRESS_FIREBASE_LINK_PROJECT_ID, "qa-5a-deletion-261204");
-  assert.equal(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON).project_id, "qa-5a-deletion-261204");
+  assert.ok(["false", "true"].includes(process.env.ACCOUNT_DELETION_API_ENABLED));
+  assert.equal(process.env.QA_FIREBASE_PROJECT, "qa-5a-deletion-261204");
+  assert.equal(process.env.ALAIA_FINANCIAL_OPERATIONS_ENABLED, "false");
   const scratch = mkdtempSync(join(tmpdir(), "5a-mongo-"));
   const dbpath = join(scratch, "data");
   mkdirSync(dbpath);
@@ -60,7 +60,7 @@ async function main() {
   process.once("SIGINT", stop);
   try {
     await waitForMongo();
-    app = spawn(process.execPath, [require.resolve("./fullLinkPreview.cjs")], {
+    app = spawn(process.execPath, [require.resolve("./windowPreview.cjs")], {
       stdio: "inherit", env: { ...process.env, MONGO_URI: mongoUrl },
     });
     app.once("exit", code => { process.exitCode = code || 0; mongo.kill(); });

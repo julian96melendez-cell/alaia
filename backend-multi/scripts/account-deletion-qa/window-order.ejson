@@ -1,0 +1,9 @@
+{
+  "_id": {
+    "$oid": "6b1650e042d093901215bb21"
+  },
+  "usuario": {
+    "$oid": "6b1650e042d093901215bb22"
+  },
+  "nota": "fixture sintética de inventario 5A"
+}
