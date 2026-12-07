@@ -81,12 +81,19 @@ function getAccountDeletionService() {
     const { createDeletionData } = require("./accountDeletionData");
     const { financialOperationsEnabled } = require("../config/financialOperations");
     const auth = admin.auth();
+    const firebaseOptions = admin.app().options;
+    const { createLegacyAccountReviewReader } = require("./accountDeletionLegacyOrderGuard");
     const { createSyntheticFixtureVerifier } = require("./accountDeletionSyntheticFixture");
     instance = createAccountDeletionService({ store: createDeletionStore(firestore), auth,
       data: createDeletionData({ db: firestore, auth,
         mongoOrderInventoryVerified: require("./accountDeletionMongoGuard").createMongoOrderInventoryGuard({
           getConnection: () => require("mongoose").connection,
           getOrderModel: () => require("../models/Orden"),
+          getAccountReview: createLegacyAccountReviewReader({
+            manifestJson: process.env.ACCOUNT_DELETION_LEGACY_ACCOUNT_REVIEWS,
+            projectId: firebaseOptions.projectId || firebaseOptions.credential?.projectId,
+            auth,
+          }),
           isConfirmedSynthetic: createSyntheticFixtureVerifier(auth),
         }),
         hasMongoOrders: async uid => Boolean(await require("../models/Orden").exists({ firebaseUserId: uid })),
