@@ -1,9 +1,9 @@
 "use strict";
-const { legacyOrderOwnershipStatus } = require("./accountDeletionLegacyOrderGuard");
+const { legacyOrderOwnershipStatus, reviewedLegacyOrdersExcluded } = require("./accountDeletionLegacyOrderGuard");
 
 // Mongo `orders` has no verified schema/ownership contract. Its presence blocks
 // every account, even if empty: do not guess fields or use the Orden model for it.
-function createMongoOrderInventoryGuard({ getConnection, getOrderModel, isConfirmedSynthetic = async () => false }) {
+function createMongoOrderInventoryGuard({ getConnection, getOrderModel, getAccountReview, isConfirmedSynthetic = async () => false }) {
   return async function mongoOrderInventoryVerified(uid, phase) {
     let cursor;
     let verified = false;
@@ -20,7 +20,10 @@ function createMongoOrderInventoryGuard({ getConnection, getOrderModel, isConfir
       if (Array.isArray(entries) && entries.length === 0) {
         const ownership = await legacyOrderOwnershipStatus(model);
         verified = ownership === "attributed" ||
-          (ownership === "unattributed" && await isConfirmedSynthetic(uid, phase) === true);
+          (ownership === "unattributed" && (
+            await isConfirmedSynthetic(uid, phase) === true ||
+            (getAccountReview && uid && await reviewedLegacyOrdersExcluded(connection.db, uid, getAccountReview))
+          )) === true;
       }
     } catch { verified = false; }
     finally {
