@@ -56,10 +56,10 @@ async function stopMongo(mongo) {
 }
 
 async function runQa() {
-  assert.equal(process.env.RENDER_SERVICE_NAME, "5a-per-account-render-qa");
-  assert.equal(process.env.QA_FIREBASE_PROJECT, project);
-  assert.equal(process.env.ACCOUNT_DELETION_API_ENABLED, "false");
-  assert.ok(process.env.QA_FIREBASE_WEB_API_KEY);
+  if (process.env.RENDER_SERVICE_ID !== "srv-dcb4nibrjlhs73c12nd0") throw Error("RENDER_SERVICE_MISMATCH");
+  if (process.env.QA_FIREBASE_PROJECT !== project) throw Error("FIREBASE_PROJECT_MISMATCH");
+  if (process.env.ACCOUNT_DELETION_API_ENABLED !== "false") throw Error("DELETION_API_MUST_BE_OFF");
+  if (!process.env.QA_FIREBASE_WEB_API_KEY) throw Error("FIREBASE_WEB_CONFIG_MISSING");
   const scratch = mkdtempSync(join(tmpdir(), "5a-per-account-qa-"));
   let mongo, client;
   try {
@@ -135,7 +135,7 @@ async function runQa() {
   try {
     result = { status: "pass", ...await runQa(), syntheticAccountsRemoved: accounts.length };
   } catch (error) {
-    const reason = /^(signUp|lookup|delete)_[A-Z_0-9]{1,60}$/.test(error.message) ? error.message : error.name;
+    const reason = /^(?:(?:signUp|lookup|delete)_)?[A-Z_0-9]{1,60}$/.test(error.message) ? error.message : error.name;
     result = { status: "failed", stage, reason };
   }
   console.log("5A Render QA", JSON.stringify(result));
