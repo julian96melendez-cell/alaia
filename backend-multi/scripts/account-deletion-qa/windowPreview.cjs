@@ -20,6 +20,8 @@ const mongoUri = "mongodb://127.0.0.1:27021/5a_account_deletion_qa";
 const fixture = name => readFileSync(join(__dirname, name));
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
+let stage = "isolation";
+
 async function start() {
   assert.equal(process.env.RENDER_SERVICE_ID, "srv-dc9pu0uk1f9s73fo8m60");
   assert.equal(process.env.QA_FIREBASE_PROJECT, projectId);
@@ -48,10 +50,12 @@ async function start() {
       return { access_token: token, expires_in: expires };
     } } });
     auth = admin.auth();
+    stage = "firebase-auth";
     const statuses = await Promise.all([...uids].map(uid => auth.getUser(uid)));
     assert.ok(statuses.every(identity => identity.email === identity.uid + "@example.invalid" && identity.emailVerified));
   }
 
+  stage = "fixture";
   const manifest = fixture("window-review.json");
   const review = JSON.parse(manifest);
   const order = BSON.EJSON.parse(fixture("window-order.ejson").toString("utf8"));
@@ -66,6 +70,7 @@ async function start() {
   const actual = await orders.findOne({ _id: order._id }, { raw: true });
   assert.equal(sha256(actual), proof.snapshotSha256);
   if (auth) {
+    stage = "account-inventory";
     const guard = require("../../src/services/accountDeletionMongoGuard").createMongoOrderInventoryGuard({
       getConnection: () => mongoose.connection,
       getOrderModel: () => require("../../src/models/Orden"),
@@ -96,7 +101,7 @@ async function start() {
 }
 
 start().catch(error => {
-  console.error("QA window startup failed:", error.name);
+  console.error("QA window startup failed:", stage, error.code || error.name);
   process.exitCode = 1;
   void mongoose.disconnect();
 });

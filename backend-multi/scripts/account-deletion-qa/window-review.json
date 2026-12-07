@@ -4,7 +4,7 @@
   "mongoDatabase": "5a_account_deletion_qa",
   "accounts": {
     "qa-5a-launch-eligible-a1728ceefecd": {
-      "createdAt": "2026-12-07T06:22:28.809Z",
+      "createdAt": "2026-12-07T06:22:28.000Z",
       "excludedOrders": [
         {
           "orderId": "6b1650e042d093901215bb21",
