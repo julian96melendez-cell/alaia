@@ -9,6 +9,12 @@ const cors = require("cors");
 const mongoose = require("mongoose");
 const admin = require("firebase-admin");
 const { BSON } = require("mongodb");
+const { Firestore } = require("@google-cloud/firestore");
+const { createAccountDeletionService } = require("../../src/services/accountDeletionService");
+const { createDeletionData } = require("../../src/services/accountDeletionData");
+const { createDeletionStore } = require("../../src/services/accountDeletionStore");
+const { createMongoOrderInventoryGuard } = require("../../src/services/accountDeletionMongoGuard");
+const { createLegacyAccountReviewReader } = require("../../src/services/accountDeletionLegacyOrderGuard");
 const { createAccountDeletionRouter } = require("../../src/routes/accountDeletionRoutes");
 const { accountDeletionApiEnabled, accountDeletionAccess } = require("../../src/config/accountDeletionAccess");
 
@@ -34,7 +40,7 @@ async function start() {
   assert.ok(!process.env.FIRESTORE_EMULATOR_HOST && !process.env.FIREBASE_AUTH_EMULATOR_HOST);
 
   const enabled = accountDeletionApiEnabled();
-  let auth;
+  let auth, store, firestore;
   if (enabled) {
     assert.equal(process.env.ACCOUNT_DELETION_API_MODE, "synthetic");
     assert.equal(process.env.ACCOUNT_DELETION_TEST_EXPIRES_AT, expiresAt);
@@ -50,6 +56,21 @@ async function start() {
       return { access_token: token, expires_in: expires };
     } } });
     auth = admin.auth();
+    stage = "firestore-auth";
+    // The Firebase Admin Firestore factory accepts only ADC or a certificate.
+    // Keep the QA token scoped by giving the Firestore transport explicit headers.
+    const firestoreAuth = {
+      universeDomain: "googleapis.com",
+      async getProjectId() { return projectId; },
+      async getUniverseDomain() { return "googleapis.com"; },
+      async getRequestHeaders() {
+        assert.ok(Date.now() < ttl);
+        return { Authorization: "Bearer " + token };
+      },
+    };
+    firestore = new Firestore({ projectId, auth: firestoreAuth, preferRest: true });
+    store = createDeletionStore(firestore);
+    assert.ok((await firestore.collection("users").doc([...uids][0]).get()).exists);
     stage = "firebase-auth";
     const statuses = await Promise.all([...uids].map(uid => auth.getUser(uid)));
     assert.ok(statuses.every(identity => identity.email === identity.uid + "@example.invalid" && identity.emailVerified));
@@ -69,17 +90,25 @@ async function start() {
   await orders.insertOne(order);
   const actual = await orders.findOne({ _id: order._id }, { raw: true });
   assert.equal(sha256(actual), proof.snapshotSha256);
+  let service;
   if (auth) {
     stage = "account-inventory";
-    const guard = require("../../src/services/accountDeletionMongoGuard").createMongoOrderInventoryGuard({
+    const orderModel = require("../../src/models/Orden");
+    const guard = createMongoOrderInventoryGuard({
       getConnection: () => mongoose.connection,
-      getOrderModel: () => require("../../src/models/Orden"),
-      getAccountReview: require("../../src/services/accountDeletionLegacyOrderGuard").createLegacyAccountReviewReader({
+      getOrderModel: () => orderModel,
+      getAccountReview: createLegacyAccountReviewReader({
         manifestJson: manifest.toString("utf8"), projectId, auth,
       }),
     });
     assert.equal(await guard(eligible), true);
     assert.equal(await guard([...uids][1]), false);
+    service = createAccountDeletionService({ auth, store,
+      data: createDeletionData({ db: firestore, auth, mongoOrderInventoryVerified: guard,
+        hasMongoOrders: async uid => Boolean(await orderModel.exists({ firebaseUserId: uid })),
+      }),
+      canRun: () => Boolean(accountDeletionAccess()),
+    });
   }
 
   const app = express();
@@ -89,7 +118,7 @@ async function start() {
     (req, res, next) => req.get("Origin") === origin ? next() : res.sendStatus(403),
     cors({ origin, methods: ["POST"], allowedHeaders: ["Authorization", "Content-Type"] }),
     express.json({ limit: "4kb" }),
-    createAccountDeletionRouter({ getAuth: () => ({
+    createAccountDeletionRouter({ getService: () => service, getAuth: () => ({
       async verifyIdToken(token, checkRevoked) {
         assert.ok(auth);
         const identity = await auth.verifyIdToken(token, checkRevoked);
