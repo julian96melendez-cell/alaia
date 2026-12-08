@@ -229,6 +229,9 @@ function createDeletionData({ db, auth, hasMongoOrders, mongoOrderInventoryVerif
       else { parents.forEach(ref => batch.delete(ref)); await batch.commit(); }
       return { done: true };
     },
+    async reviewInventory(uid, phase) {
+      return (await inventory(uid, phase)).review || null;
+    },
     async review(uid, phase) {
       const result = await inventory(uid, phase);
       return result.review || (result.docs.length || result.parentsExist ? "DATA_RECREATED_REVIEW" : null);

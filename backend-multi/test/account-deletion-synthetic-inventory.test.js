@@ -110,11 +110,70 @@ test('the existing review receipt can complete without changing the control acco
       return await guard(id, phase) ? null : 'DATA_INVENTORY_REVIEW';
     },
   };
-  const service = createAccountDeletionService({ store, data, auth, canRun: () => true });
+  const service = createAccountDeletionService({ store, data, auth, canRun: () => true, hasOrderWriteExclusion: () => true });
   assert.deepEqual(await service.resume(receipt, id => id === uid),
     { status: 'completed', code: 'DELETION_COMPLETED' });
   assert.equal(personal.has(uid), false);
   assert.equal(identities.has(uid), false);
   assert.deepEqual(personal.get(control), ['profile', 'cart']);
   assert.equal(identities.has(control), true);
+});
+
+test('an unfenced request and its retry leave the profile and Auth identity untouched', async () => {
+  const { createAccountDeletionService } = require('../src/services/accountDeletionService');
+  const receipt = 'b'.repeat(64);
+  let job = { uid, status: 'requested', code: 'DELETION_PENDING' };
+  let inventoryCode = null;
+  const store = {
+    request: async () => {},
+    findReceipt: async () => job,
+    claim: async () => job,
+    get: async () => job,
+    checkpoint: async (_uid, _owner, status, code) => { job = { uid, status, code }; },
+  };
+  const service = createAccountDeletionService({
+    store, canRun: () => true,
+    data: {
+      reviewInventory: async () => inventoryCode,
+      purge: async () => assert.fail('Unfenced purge'),
+    },
+    auth: {
+      revokeRefreshTokens: async () => assert.fail('Unfenced token revocation'),
+      deleteUser: async () => assert.fail('Unfenced identity deletion'),
+    },
+  });
+
+  assert.deepEqual(await service.request(uid, receipt),
+    { status: 'pending', code: 'FINANCIAL_COORDINATION_REVIEW' });
+  inventoryCode = 'LEGAL_REVIEW_REQUIRED';
+  assert.deepEqual(await service.resume(receipt),
+    { status: 'pending', code: 'LEGAL_REVIEW_REQUIRED' });
+  assert.equal(job.status, 'review_required');
+});
+
+test('a new order during token revocation blocks identity deletion', async () => {
+  const { createAccountDeletionService } = require('../src/services/accountDeletionService');
+  const receipt = 'c'.repeat(64);
+  let job = { uid, status: 'identity_pending', code: 'DELETION_PENDING' };
+  let lateOrder = false;
+  const service = createAccountDeletionService({
+    store: {
+      findReceipt: async () => job,
+      claim: async () => job,
+      get: async () => job,
+      checkpoint: async (_uid, _owner, status, code) => { job = { uid, status, code }; },
+      renewIdentityLease: async () => {},
+    },
+    data: { review: async () => lateOrder ? 'LEGAL_REVIEW_REQUIRED' : null },
+    auth: {
+      revokeRefreshTokens: async () => { lateOrder = true; },
+      deleteUser: async () => assert.fail('Identity deleted despite late order'),
+    },
+    canRun: () => true,
+    hasOrderWriteExclusion: () => true,
+  });
+
+  assert.deepEqual(await service.resume(receipt),
+    { status: 'pending', code: 'LEGAL_REVIEW_REQUIRED' });
+  assert.equal(job.status, 'review_required');
 });

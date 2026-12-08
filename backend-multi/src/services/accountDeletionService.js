@@ -3,7 +3,9 @@ const crypto = require("node:crypto");
 const { publicState } = require("./accountDeletionStore");
 const validReceipt = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const digest = value => crypto.createHash("sha256").update(value).digest("hex");
-function createAccountDeletionService({ store, data, auth, canRun, now = Date.now }) {
+function createAccountDeletionService({
+  store, data, auth, canRun, hasOrderWriteExclusion = () => false, now = Date.now,
+}) {
   async function advance(uid, automatic = false) {
     const owner = crypto.randomUUID(), job = await store.claim(uid, owner, now(), { automatic });
     if (!job) return publicState(await store.get(uid));
@@ -16,6 +18,13 @@ function createAccountDeletionService({ store, data, auth, canRun, now = Date.no
       // Pending financial coordination is deliberately not improvised. This
       // feature remains usable with finance OFF; enabling finance needs review.
       if (!canRun()) return await finish(stage, "FINANCIAL_COORDINATION_REVIEW");
+      // An inventory read cannot fence an external MongoDB or Firestore writer.
+      // Require a caller-owned exclusion that covers the whole purge and Auth
+      // deletion. Production has no such exclusion and can only triage.
+      if (hasOrderWriteExclusion(uid) !== true) {
+        const code = await data.reviewInventory(uid, { identityPending: stage === "identity_pending" });
+        return await finish("review_required", code || "FINANCIAL_COORDINATION_REVIEW");
+      }
       if (stage !== "identity_pending") {
         const result = await data.purge(uid, { owner, now });
         if (result.review) return await finish("review_required", result.review);
@@ -31,8 +40,12 @@ function createAccountDeletionService({ store, data, auth, canRun, now = Date.no
       await store.renewIdentityLease(uid, owner, now());
       try { await auth.revokeRefreshTokens(uid); }
       catch (e) { if (e.code !== "auth/user-not-found") throw e; }
+      const lateReview = await data.review(uid, { identityPending: true });
+      if (lateReview) return await finish("review_required", lateReview);
       await store.renewIdentityLease(uid, owner, now());
-      if (!canRun()) return await finish(stage, "FINANCIAL_COORDINATION_REVIEW");
+      if (!canRun() || hasOrderWriteExclusion(uid) !== true) {
+        return await finish("review_required", "FINANCIAL_COORDINATION_REVIEW");
+      }
       try { await auth.deleteUser(uid); }
       catch (e) { if (e.code !== "auth/user-not-found") throw e; }
       return await finish("completed", "DELETION_COMPLETED");
