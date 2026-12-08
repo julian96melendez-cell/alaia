@@ -1,5 +1,6 @@
 "use strict";
 
+const { orderWriteCoordinator } = require("../services/orderWriteCoordinator");
 const Orden = require("../models/Orden");
 const { pagarVendedoresDeOrden } = require("../services/payoutService");
 
@@ -62,11 +63,11 @@ exports.startPayoutScheduler = () => {
 
       for (const o of ordenes) {
         try {
-          await pagarVendedoresDeOrden({
+          await orderWriteCoordinator.runWriter("payout-scheduler", () => pagarVendedoresDeOrden({
             ordenId: String(o._id),
             reason: "scheduler_entregado_plus_7d",
             eventId: "scheduler",
-          });
+          }));
         } catch (e) {
           log("warn", "PayoutScheduler order failed (non-blocking)", {
             ordenId: String(o._id),

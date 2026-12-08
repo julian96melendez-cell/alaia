@@ -1,6 +1,7 @@
 const { Worker } = require("bullmq");
 const { connection } = require("./eventBus");
 
+const { orderWriteCoordinator } = require("../services/orderWriteCoordinator");
 const Orden = require("../models/Orden");
 
 let EmailService = null;
@@ -48,7 +49,7 @@ function pushLedger(orden, key, meta) {
 
 const worker = new Worker(
   "events",
-  async (job) => {
+  job => orderWriteCoordinator.runWriter("order-event-worker", async () => {
     const { name, payload } = job.data || {};
     if (!name) return;
 
@@ -99,7 +100,7 @@ const worker = new Worker(
       await orden.save();
       return;
     }
-  },
+  }),
   { connection }
 );
 

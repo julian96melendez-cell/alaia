@@ -3,6 +3,7 @@
 const express = require("express");
 const { param, body, query, validationResult } = require("express-validator");
 
+const { coordinateOrderHandler } = require("../services/orderWriteCoordinator");
 const router = express.Router();
 
 const { proteger, soloAdmin } = require("../middleware/auth");
@@ -129,7 +130,7 @@ router.put(
   soloAdmin,
   validarFulfillment,
   validateRequest,
-  adminActualizarFulfillment
+  coordinateOrderHandler("admin-order-fulfillment", adminActualizarFulfillment)
 );
 
 router.put(
@@ -138,7 +139,7 @@ router.put(
   soloAdmin,
   validarFulfillment,
   validateRequest,
-  adminActualizarFulfillment
+  coordinateOrderHandler("admin-order-fulfillment", adminActualizarFulfillment)
 );
 
 // ======================================================
@@ -152,7 +153,7 @@ router.put(
   soloAdmin,
   validarPago,
   validateRequest,
-  adminActualizarPago
+  coordinateOrderHandler("admin-order-payment", adminActualizarPago)
 );
 
 router.put(
@@ -161,7 +162,7 @@ router.put(
   soloAdmin,
   validarPago,
   validateRequest,
-  adminActualizarPago
+  coordinateOrderHandler("admin-order-payment", adminActualizarPago)
 );
 
 module.exports = router;

@@ -7,7 +7,10 @@ function runtimeDependencies() {
   return {
     connect: require("../src/config/db"),
     disconnect: () => mongoose.disconnect(),
-    expire: limit => require("../src/services/checkoutLifecycle").getLifecycle().expire(limit),
+    expire: limit => require("../src/services/orderWriteCoordinator").orderWriteCoordinator.runWriter(
+      "checkout-expiration", () => require("../src/services/checkoutLifecycle").getLifecycle().expire(limit),
+      { settled: result => result.failed === 0 },
+    ),
     log: (...args) => console.log(...args),
   };
 }

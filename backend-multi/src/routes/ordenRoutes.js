@@ -3,6 +3,7 @@
 // =====================================================
 
 const express = require("express");
+const { coordinateOrderHandler } = require("../services/orderWriteCoordinator");
 const router = express.Router();
 
 // =====================================================
@@ -53,7 +54,7 @@ router.get("/mobile/mias", verificarFirebase, obtenerMisOrdenesMobile);
 // =====================================================
 
 // Crear una orden manual (si lo usas)
-router.post("/crear", proteger, crearOrden);
+router.post("/crear", proteger, coordinateOrderHandler("express-order-create", crearOrden));
 
 // Obtener mis órdenes
 router.get("/mias", proteger, obtenerMisOrdenes);
@@ -72,7 +73,7 @@ router.get("/admin", proteger, soloAdmin, adminListarOrdenes);
 router.get("/admin/:id", proteger, soloAdmin, adminObtenerOrden);
 
 // Actualizar estados (admin)
-router.put("/admin/:id/estado", proteger, soloAdmin, adminActualizarEstado);
+router.put("/admin/:id/estado", proteger, soloAdmin, coordinateOrderHandler("admin-order-status", adminActualizarEstado));
 
 // =====================================================
 // 🔓 RUTAS PÚBLICAS (Stripe / Tracking)

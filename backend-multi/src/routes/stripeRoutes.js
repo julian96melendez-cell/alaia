@@ -6,6 +6,7 @@ const express = require("express");
 const crypto = require("crypto");
 const mongoose = require("mongoose");
 
+const { coordinateOrderHandler } = require("../services/orderWriteCoordinator");
 const router = express.Router();
 
 const Orden = require("../models/Orden");
@@ -358,7 +359,7 @@ function validarStripeWebhookRequest(req, res, next) {
 // Web Checkout
 // POST /api/stripe/checkout
 // ======================================================
-router.post("/checkout", proteger, async (req, res) => {
+router.post("/checkout", proteger, coordinateOrderHandler("stripe-checkout", async (req, res) => {
   try {
     const uid = `web:${req.usuario._id || req.usuario.id}`;
     const prepared = await getLifecycle("web").prepare({ uid, email: req.usuario.email || "", key: req.headers["idempotency-key"], input: req.body || {},
@@ -367,13 +368,13 @@ router.post("/checkout", proteger, async (req, res) => {
     if (!prepared.checkoutUrl) throw Object.assign(new Error("Checkout pendiente; recupera la misma intención"), { statusCode: 409 });
     return res.status(201).json({ ok: true, data: { ordenId: String(prepared.order._id), url: prepared.checkoutUrl } });
   } catch (err) { return sendError(res, req, err); }
-});
+}));
 
 // ======================================================
 // Mobile PaymentSheet
 // POST /api/stripe/payment-sheet
 // ======================================================
-router.post("/payment-sheet", verificarFirebase, async (req, res) => {
+router.post("/payment-sheet", verificarFirebase, coordinateOrderHandler("stripe-payment-sheet", async (req, res) => {
   try {
     const prepared = await prepareCheckout({
       uid: req.firebaseUser.uid,
@@ -387,17 +388,17 @@ router.post("/payment-sheet", verificarFirebase, async (req, res) => {
     const pricing = { subtotal: orden.subtotal, tax: orden.tax, shipping: orden.shipping, discount: orden.discount, total: orden.total };
     return res.status(201).json({ ok: true, data: { clientSecret: prepared.clientSecret, ordenId, pricing }, clientSecret: prepared.clientSecret, ordenId, pricing });
   } catch (err) { return sendError(res, req, err); }
-});
+}));
 
 const webOwner = req => `web:${req.usuario._id || req.usuario.id}`;
 router.get("/web/checkout-intent", proteger, async (req, res) => {
   try { return res.json({ ok: true, data: intentView(await getLifecycle("web").resolve(webOwner(req), req.headers["idempotency-key"])) }); }
   catch (err) { return sendError(res, req, err); }
 });
-router.post("/web/checkout-intent/cancel", proteger, async (req, res) => {
+router.post("/web/checkout-intent/cancel", proteger, coordinateOrderHandler("stripe-web-cancel", async (req, res) => {
   try { return res.json({ ok: true, data: intentView(await getLifecycle("web").cancel(webOwner(req), req.headers["idempotency-key"])) }); }
   catch (err) { return sendError(res, req, err); }
-});
+}));
 
 function intentView(order) {
   return { order: toPublicOrder(order), reservationState: order.inventoryReservation.state, expiresAt: order.inventoryReservation.expiresAt, needsReconciliation: order.inventoryReservation.needsReconciliation === true };
@@ -408,18 +409,18 @@ router.get("/checkout-intent", verificarFirebase, async (req, res) => {
     return res.json({ ok: true, data: intentView(order) });
   } catch (err) { return sendError(res, req, err); }
 });
-router.post("/checkout-intent/cancel", verificarFirebase, async (req, res) => {
+router.post("/checkout-intent/cancel", verificarFirebase, coordinateOrderHandler("stripe-cancel", async (req, res) => {
   try {
     const order = await getLifecycle().cancel(req.firebaseUser.uid, req.headers["idempotency-key"]);
     return res.json({ ok: true, data: intentView(order) });
   } catch (err) { return sendError(res, req, err); }
-});
+}));
 
 // ======================================================
 // Stripe Webhook
 // POST /api/stripe/webhook
 // ======================================================
-router.post("/webhook", validarStripeWebhookRequest, async (req, res) => {
+router.post("/webhook", validarStripeWebhookRequest, coordinateOrderHandler("stripe-webhook", async (req, res) => {
   try {
     await procesarWebhookStripe(req, res);
   } catch (err) {
@@ -435,6 +436,6 @@ router.post("/webhook", validarStripeWebhookRequest, async (req, res) => {
       reqId: getRequestId(req),
     });
   }
-});
+}));
 
 module.exports = router;

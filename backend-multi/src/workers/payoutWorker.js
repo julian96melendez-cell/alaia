@@ -20,6 +20,7 @@
  * ✅ No bloquea el proceso
  */
 
+const { orderWriteCoordinator } = require("../services/orderWriteCoordinator");
 const Orden = require("../models/Orden");
 const { pagarVendedoresDeOrden } = require("../services/payoutService");
 
@@ -55,6 +56,7 @@ async function tick() {
 
   const nowIso = new Date().toISOString();
   const ledgerKey = buildLedgerKey();
+  let uncertain = false;
 
   try {
     const candidates = await Orden.findPayoutEligible({ limit: BATCH_SIZE, skip: 0 })
@@ -117,6 +119,7 @@ async function tick() {
           ordenId,
         });
       } catch (err) {
+        uncertain = true;
         log("warn", "payoutWorker: payout failed", {
           ordenId,
           err: err?.message || String(err),
@@ -141,11 +144,17 @@ async function tick() {
       }
     }
   } catch (err) {
+    uncertain = true;
     log("error", "payoutWorker: fatal tick error", {
       err: err?.message || String(err),
     });
   }
+  return !uncertain;
 }
+
+const runTick = () => orderWriteCoordinator.runWriter("payout-worker", tick, {
+  settled: result => result !== false,
+});
 
 let started = false;
 let timer = null;
@@ -155,10 +164,10 @@ function start() {
   if (started) return;
   started = true;
 
-  tick().catch(() => {});
+  runTick().catch(() => {});
 
   timer = setInterval(() => {
-    tick().catch(() => {});
+    runTick().catch(() => {});
   }, INTERVAL_MS);
 
   if (typeof timer.unref === "function") timer.unref();

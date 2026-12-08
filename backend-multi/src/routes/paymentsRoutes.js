@@ -3,6 +3,7 @@
 // =============================================
 
 const express = require('express');
+const { coordinateOrderHandler } = require("../services/orderWriteCoordinator");
 const router = express.Router();
 
 const { proteger } = require('../middleware/auth');
@@ -21,11 +22,11 @@ const {
 
 // Checkout desde body.items
 // POST /api/pagos/stripe/checkout
-router.post('/stripe/checkout', proteger, crearSesionDesdeProductos);
+router.post('/stripe/checkout', proteger, coordinateOrderHandler("legacy-checkout-products", crearSesionDesdeProductos));
 
 // Checkout desde carrito del usuario autenticado
 // POST /api/pagos/stripe/checkout-carrito
-router.post('/stripe/checkout-carrito', proteger, crearSesionDesdeCarrito);
+router.post('/stripe/checkout-carrito', proteger, coordinateOrderHandler("legacy-checkout-cart", crearSesionDesdeCarrito));
 
 // ==================================================
 // COBRAR ORDEN EXISTENTE (ENTERPRISE PRO)
@@ -35,7 +36,7 @@ router.post('/stripe/checkout-carrito', proteger, crearSesionDesdeCarrito);
 // Body: { ordenId: "..." }
 // -> Crea sesión Stripe para una orden ya creada
 //
-router.post('/stripe/checkout-orden', proteger, crearSesionDesdeOrdenId);
+router.post('/stripe/checkout-orden', proteger, coordinateOrderHandler("legacy-checkout-order", crearSesionDesdeOrdenId));
 
 // ==================================================
 // ESTADO DEL PAGO (IMPORTANTE PARA FRONTEND)

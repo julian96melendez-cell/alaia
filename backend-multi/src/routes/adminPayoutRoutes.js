@@ -3,6 +3,7 @@
 const express = require("express");
 const { param, query, body, validationResult } = require("express-validator");
 
+const { coordinateOrderHandler } = require("../services/orderWriteCoordinator");
 const router = express.Router();
 
 const { proteger, soloAdmin } = require("../middleware/auth");
@@ -119,7 +120,7 @@ router.post(
   soloAdmin,
   validarRetry,
   validateRequest,
-  adminReintentarPayout
+  coordinateOrderHandler("admin-payout-retry", adminReintentarPayout)
 );
 
 module.exports = router;
