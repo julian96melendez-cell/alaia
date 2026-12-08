@@ -110,7 +110,7 @@ test('the existing review receipt can complete without changing the control acco
       return await guard(id, phase) ? null : 'DATA_INVENTORY_REVIEW';
     },
   };
-  const service = createAccountDeletionService({ store, data, auth, canRun: () => true, hasOrderWriteExclusion: () => true });
+  const service = createAccountDeletionService({ store, data, auth, canRun: () => true, runExclusive: async work => ({ acquired: true, result: await work(() => true) }) });
   assert.deepEqual(await service.resume(receipt, id => id === uid),
     { status: 'completed', code: 'DELETION_COMPLETED' });
   assert.equal(personal.has(uid), false);
@@ -170,7 +170,7 @@ test('a new order during token revocation blocks identity deletion', async () =>
       deleteUser: async () => assert.fail('Identity deleted despite late order'),
     },
     canRun: () => true,
-    hasOrderWriteExclusion: () => true,
+    runExclusive: async work => ({ acquired: true, result: await work(() => true) }),
   });
 
   assert.deepEqual(await service.resume(receipt),

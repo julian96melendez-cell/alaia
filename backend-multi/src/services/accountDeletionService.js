@@ -4,9 +4,9 @@ const { publicState } = require("./accountDeletionStore");
 const validReceipt = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const digest = value => crypto.createHash("sha256").update(value).digest("hex");
 function createAccountDeletionService({
-  store, data, auth, canRun, hasOrderWriteExclusion = () => false, now = Date.now,
+  store, data, auth, canRun, runExclusive, now = Date.now,
 }) {
-  async function advance(uid, automatic = false) {
+  async function advance(uid, automatic, hasOrderWriteExclusion = () => false) {
     const owner = crypto.randomUUID(), job = await store.claim(uid, owner, now(), { automatic });
     if (!job) return publicState(await store.get(uid));
     let stage = job.status;
@@ -19,9 +19,8 @@ function createAccountDeletionService({
       // feature remains usable with finance OFF; enabling finance needs review.
       if (!canRun()) return await finish(stage, "FINANCIAL_COORDINATION_REVIEW");
       // An inventory read cannot fence an external MongoDB or Firestore writer.
-      // Require a caller-owned exclusion that covers the whole purge and Auth
-      // deletion. Production has no such exclusion and can only triage.
-      if (hasOrderWriteExclusion(uid) !== true) {
+      // Require exclusion that covers the whole purge and Auth deletion.
+      if (hasOrderWriteExclusion() !== true) {
         const code = await data.reviewInventory(uid, { identityPending: stage === "identity_pending" });
         return await finish("review_required", code || "FINANCIAL_COORDINATION_REVIEW");
       }
@@ -31,7 +30,7 @@ function createAccountDeletionService({
         if (!result.done) return await finish("cleaning", "DELETION_PENDING");
         // Durable boundary before the irreversible Auth operation.
         await store.checkpoint(uid, owner, "identity_pending", "DELETION_PENDING", now());
-        return await advance(uid, automatic);
+        return await advance(uid, automatic, hasOrderWriteExclusion);
       }
       const review = await data.review(uid, { identityPending: true });
       if (review) return await finish("review_required", review);
@@ -43,7 +42,7 @@ function createAccountDeletionService({
       const lateReview = await data.review(uid, { identityPending: true });
       if (lateReview) return await finish("review_required", lateReview);
       await store.renewIdentityLease(uid, owner, now());
-      if (!canRun() || hasOrderWriteExclusion(uid) !== true) {
+      if (!canRun() || hasOrderWriteExclusion() !== true) {
         return await finish("review_required", "FINANCIAL_COORDINATION_REVIEW");
       }
       try { await auth.deleteUser(uid); }
@@ -52,6 +51,18 @@ function createAccountDeletionService({
     } catch {
       // Persist a retryable state; never expose SDK messages or assume success.
       try { return await finish(stage, "DELETION_RETRY_REQUIRED"); }
+      catch { return { status: "pending", code: "DELETION_RETRY_REQUIRED" }; }
+    }
+  }
+  async function execute(uid, automatic = false) {
+    if (!runExclusive || !canRun()) return advance(uid, automatic);
+    try {
+      const exclusion = await runExclusive(held => advance(uid, automatic, held));
+      if (exclusion.acquired) return exclusion.result;
+      return advance(uid, automatic);
+    } catch {
+      // An ambiguous release must never cause the destructive phase to run again.
+      try { return publicState(await store.get(uid)); }
       catch { return { status: "pending", code: "DELETION_RETRY_REQUIRED" }; }
     }
   }
@@ -66,7 +77,7 @@ function createAccountDeletionService({
           if (!canRun()) return { ...summary, paused: true };
           summary.scanned++;
           try {
-            const state = await advance(uid, true);
+            const state = await execute(uid, true);
             summary[state.status === "completed" ? "completed" : "pending"]++;
           } catch { summary.errors++; }
         }
@@ -76,13 +87,13 @@ function createAccountDeletionService({
     async request(uid, receipt) {
       if (!validReceipt(receipt)) throw Error("Invalid receipt");
       await store.request(uid, digest(receipt), now());
-      return advance(uid);
+      return execute(uid);
     },
     async resume(receipt, allowed = () => true) {
       if (!validReceipt(receipt)) return null;
       const job = await store.findReceipt(digest(receipt));
       if (!job || !allowed(job.uid)) return null;
-      return advance(job.uid);
+      return execute(job.uid);
     },
   };
 }
@@ -97,7 +108,12 @@ function getAccountDeletionService() {
     const firebaseOptions = admin.app().options;
     const { createLegacyAccountReviewReader } = require("./accountDeletionLegacyOrderGuard");
     const { createSyntheticFixtureVerifier } = require("./accountDeletionSyntheticFixture");
-    instance = createAccountDeletionService({ store: createDeletionStore(firestore), auth,
+    // The deployment must establish that every order writer, including
+    // external writers, honors this coordinator before enabling the gate.
+    const runExclusive = process.env.ACCOUNT_DELETION_ORDER_WRITERS_COORDINATED === "true"
+      ? require("./orderWriteCoordinator").orderWriteCoordinator.runExclusive
+      : undefined;
+    instance = createAccountDeletionService({ runExclusive, store: createDeletionStore(firestore), auth,
       data: createDeletionData({ db: firestore, auth,
         mongoOrderInventoryVerified: require("./accountDeletionMongoGuard").createMongoOrderInventoryGuard({
           getConnection: () => require("mongoose").connection,
