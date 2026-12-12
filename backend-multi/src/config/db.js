@@ -3,21 +3,21 @@ const mongoose = require("mongoose");
 
 async function logCoordinatorDestination(db) {
   const collections = ["orderWriteCoordination", "orderWriteCoordinationReviews"];
+  const database = /^[A-Za-z0-9_-]{1,63}$/.test(db.databaseName) ? db.databaseName : "unrecognized";
+  const report = { database };
   try {
     const visible = await db.listCollections(
       { name: { $in: collections } },
-      { nameOnly: true, maxTimeMS: 2000 },
+      { nameOnly: true, authorizedCollections: true, maxTimeMS: 5000 },
     ).toArray();
     const names = new Set(visible.map(({ name }) => name));
-    const database = /^[A-Za-z0-9_-]{1,63}$/.test(db.databaseName) ? db.databaseName : "unrecognized";
-    console.log("5A_COORDINATOR_DB_DIAGNOSTIC", JSON.stringify({
-      database,
-      orderWriteCoordinationVisible: names.has(collections[0]),
-      orderWriteCoordinationReviewsVisible: names.has(collections[1]),
-    }));
-  } catch {
-    console.warn("5A_COORDINATOR_DB_DIAGNOSTIC unavailable");
+    report.orderWriteCoordinationVisible = names.has(collections[0]);
+    report.orderWriteCoordinationReviewsVisible = names.has(collections[1]);
+  } catch (error) {
+    report.collectionLookup = "unavailable";
+    if (Number.isSafeInteger(error?.code)) report.code = error.code;
   }
+  console.log("5A_COORDINATOR_DB_DIAGNOSTIC", JSON.stringify(report));
 }
 
 async function conectarDB() {
