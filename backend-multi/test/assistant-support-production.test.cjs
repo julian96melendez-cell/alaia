@@ -4,36 +4,52 @@ const { test } = require("node:test");
 const express = require("express");
 const { createProductionAssistantSupportRouter } = require("../src/routes/assistantSupportProduction");
 
+const startsAt = "2030-01-01T00:00:00.000Z";
+const expiresAt = "2030-01-01T00:30:00.000Z";
 const env = {
   NODE_ENV: "production", ACCOUNT_DELETION_API_ENABLED: "false",
   ASSISTANT_SUPPORT_INTAKE: "true", ASSISTANT_SUPPORT_INBOX: "true",
   ASSISTANT_SUPPORT_PHASE: "pilot", ASSISTANT_SUPPORT_PILOT_UIDS: "synthetic",
+  ASSISTANT_SUPPORT_PILOT_STARTS_AT: startsAt, ASSISTANT_SUPPORT_PILOT_EXPIRES_AT: expiresAt,
   ASSISTANT_SUPPORT_ATLAS_HOST: "cluster.example.invalid",
   ASSISTANT_SUPPORT_RECEIVER_URI: "mongodb+srv://receiver:fake@cluster.example.invalid/5a_support_cases",
   ASSISTANT_SUPPORT_REVIEWER_URI: "mongodb+srv://reviewer:fake@cluster.example.invalid/5a_support_cases",
   ASSISTANT_SUPPORT_FIREBASE_CREDENTIAL_JSON: '{"project_id":"shiboapp-7ec65"}',
 };
 
-async function setup(t, config) {
+async function setup(t, config, {
+  now = () => Date.parse(startsAt), onVerify = () => {}, grant = null,
+  onList = () => {}, onCaseLookup = () => {},
+} = {}) {
   const app = express();
   app.use(express.json());
   const rows = new Map();
   let clients = 0;
   let authCreated = 0;
+  let auditWrites = 0;
+  let reviewWrites = 0;
   const intake = {
     async updateOne({ _id }, { $setOnInsert }) {
+      if (!_id) { reviewWrites++; return { modifiedCount: 1 }; }
       if (!rows.has(_id)) rows.set(_id, { _id, ...$setOnInsert });
     },
-    async findOne({ _id }) { return rows.get(_id); },
+    async findOne({ _id, reference }) {
+      if (reference) { onCaseLookup(); return { status: "open", version: 0 }; }
+      return rows.get(_id);
+    },
+    find() {
+      return { sort: () => ({ limit: () => ({ toArray: async () => { onList(); return []; } }) }) };
+    },
   };
   app.use("/support-cases", createProductionAssistantSupportRouter({
-    env: config,
+    env: config, now,
     createAuth() {
       authCreated++;
       return {
         app: { options: { projectId: "shiboapp-7ec65" } },
         verifyIdToken: async (token, revoke) => {
           assert.equal(revoke, true);
+          onVerify();
           return { uid: token, aud: token === "other-project" ? "other-project" : "shiboapp-7ec65" };
         },
       };
@@ -44,8 +60,8 @@ async function setup(t, config) {
         assert.equal(name, "5a_support_cases");
         return { collection(name) {
           if (name === "support_cases") return intake;
-          if (name === "support_grants") return { findOne: async () => null };
-          return {};
+          if (name === "support_grants") return { findOne: async () => grant };
+          return { insertOne: async () => { auditWrites++; } };
         } };
       } };
     },
@@ -57,7 +73,10 @@ async function setup(t, config) {
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   });
-  return { call, rows, initialization: () => [clients, authCreated] };
+  const patch = (token, reference, body) => fetch(`http://127.0.0.1:${server.address().port}/support-cases/inbox/${reference}`, {
+    method: "PATCH", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  return { call, patch, rows, initialization: () => [clients, authCreated], writes: () => [auditWrites, reviewWrites] };
 }
 
 test("production defaults off without constructing credentials or connections", async t => {
@@ -100,4 +119,65 @@ test("production refuses QA auth, deletion concurrency, wrong stores and shared 
     assert.equal((await s.call("synthetic", { category: "deletion_review" })).status, 503);
     assert.deepEqual(s.initialization(), [0, 0]);
   }
+});
+
+
+test("pilot closes both routes before initialization for missing, invalid and expired windows", async t => {
+  for (const overrides of [
+    { ASSISTANT_SUPPORT_PILOT_STARTS_AT: undefined },
+    { ASSISTANT_SUPPORT_PILOT_EXPIRES_AT: undefined },
+    { ASSISTANT_SUPPORT_PILOT_EXPIRES_AT: "invalid" },
+    { ASSISTANT_SUPPORT_PILOT_EXPIRES_AT: "2030-01-01T00:30:00Z" },
+    { ASSISTANT_SUPPORT_PILOT_EXPIRES_AT: "2030-01-01T00:30:00.001Z" },
+    { ASSISTANT_SUPPORT_PILOT_STARTS_AT: expiresAt },
+  ]) {
+    const s = await setup(t, { ...env, ...overrides });
+    assert.equal((await s.call("synthetic", { category: "privacy_request" })).status, 503);
+    assert.equal((await s.call("synthetic")).status, 503);
+    assert.deepEqual(s.initialization(), [0, 0]);
+  }
+  for (const at of [Date.parse(startsAt) - 1, Date.parse(expiresAt)]) {
+    const s = await setup(t, { ...env }, { now: () => at });
+    assert.equal((await s.call("synthetic", { category: "privacy_request" })).status, 503);
+    assert.equal((await s.call("synthetic")).status, 503);
+    assert.deepEqual(s.initialization(), [0, 0]);
+  }
+});
+
+test("pilot restricts both routes and expires even after clients initialize", async t => {
+  let at = Date.parse(startsAt);
+  const s = await setup(t, { ...env }, { now: () => at });
+  assert.equal((await s.call("outsider")).status, 403);
+  assert.equal((await s.call("synthetic", { category: "privacy_request" })).status, 202);
+  at = Date.parse(expiresAt) - 1;
+  assert.equal((await s.call("synthetic", { category: "privacy_request" })).status, 202);
+  at++;
+  assert.equal((await s.call("synthetic", { category: "privacy_request" })).status, 503);
+  assert.equal((await s.call("synthetic")).status, 503);
+  assert.equal(s.rows.size, 1);
+});
+
+test("pilot rechecks expiry after token verification", async t => {
+  let at = Date.parse(expiresAt) - 1;
+  const s = await setup(t, { ...env }, { now: () => at, onVerify: () => { at++; } });
+  assert.equal((await s.call("synthetic", { category: "privacy_request" })).status, 503);
+  assert.equal(s.rows.size, 0);
+});
+
+
+test("pilot does not initiate audit or review writes when a read crosses expiry", async t => {
+  let at = Date.parse(expiresAt) - 1;
+  const grant = { role: "owner" };
+  const s = await setup(t, { ...env }, { now: () => at, grant, onList: () => { at++; }, onCaseLookup: () => { at++; } });
+  assert.equal((await s.call("synthetic")).status, 503);
+  assert.deepEqual(s.writes(), [0, 0]);
+  at--;
+  assert.equal((await s.patch("synthetic", "a".repeat(32), { action: "acknowledge", reason: "received" })).status, 503);
+  assert.deepEqual(s.writes(), [0, 0]);
+});
+
+test("public behavior remains independent of pilot expiry and allowlist", async t => {
+  const s = await setup(t, { ...env, ASSISTANT_SUPPORT_PHASE: "public" }, { now: () => Date.parse(expiresAt) + 1 });
+  assert.equal((await s.call("outsider", { category: "privacy_request" })).status, 202);
+  assert.equal(s.rows.size, 1);
 });

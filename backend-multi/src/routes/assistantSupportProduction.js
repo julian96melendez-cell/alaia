@@ -2,7 +2,7 @@
 
 const express = require("express");
 const { MongoClient } = require("mongodb");
-const { createAssistantSupportRouter } = require("./assistantSupportRoutes");
+const { createAssistantSupportRouter, pilotWindowOpen } = require("./assistantSupportRoutes");
 
 const database = "5a_support_cases";
 const project = "shiboapp-7ec65";
@@ -19,6 +19,7 @@ function parseStore(uri, expectedHost) {
 
 function createProductionAssistantSupportRouter({
   env = process.env,
+  now = Date.now,
   createClient = uri => new MongoClient(uri, { tls: true, serverSelectionTimeoutMS: 4000, readConcern: { level: "majority" }, writeConcern: { w: "majority" } }),
   createAuth = credential => {
     const { initializeApp, cert } = require("firebase-admin/app");
@@ -36,7 +37,8 @@ function createProductionAssistantSupportRouter({
     if (env.NODE_ENV !== "production" || env["ASSISTANT_SUPPORT_" + flag] !== "true" ||
         env.ACCOUNT_DELETION_API_ENABLED !== "false" ||
         env.FIREBASE_AUTH_EMULATOR_HOST || env.FIRESTORE_EMULATOR_HOST ||
-        !["pilot", "public"].includes(env.ASSISTANT_SUPPORT_PHASE)) return unavailable(res);
+        !(env.ASSISTANT_SUPPORT_PHASE === "public" ||
+          (env.ASSISTANT_SUPPORT_PHASE === "pilot" && pilotWindowOpen(env, now())))) return unavailable(res);
     if (!initialization) {
       initialization = (async () => {
         const receiver = parseStore(env.ASSISTANT_SUPPORT_RECEIVER_URI, env.ASSISTANT_SUPPORT_ATLAS_HOST);
@@ -51,7 +53,7 @@ function createProductionAssistantSupportRouter({
         const intakeDb = reception.db(database);
         const inboxDb = review.db(database);
         return createAssistantSupportRouter({
-          env, production: true, auth,
+          env, now, production: true, auth,
           intake: intakeDb.collection("support_cases"),
           inbox: inboxDb.collection("support_cases"),
           grants: inboxDb.collection("support_grants"),

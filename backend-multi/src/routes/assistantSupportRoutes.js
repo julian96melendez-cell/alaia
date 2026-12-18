@@ -12,10 +12,21 @@ const actions = new Map([
 const referencePattern = /^[a-f0-9]{32}$/;
 const pageSize = 25;
 const dayMs = 86400000;
+const maxPilotDurationMs = 30 * 60 * 1000;
+
+function pilotWindowOpen(env, at) {
+  const start = Date.parse(env.ASSISTANT_SUPPORT_PILOT_STARTS_AT ?? "");
+  const end = Date.parse(env.ASSISTANT_SUPPORT_PILOT_EXPIRES_AT ?? "");
+  return Number.isFinite(start) && Number.isFinite(end) &&
+    new Date(start).toISOString() === env.ASSISTANT_SUPPORT_PILOT_STARTS_AT &&
+    new Date(end).toISOString() === env.ASSISTANT_SUPPORT_PILOT_EXPIRES_AT &&
+    end > start && end - start <= maxPilotDurationMs && at >= start && at < end;
+}
 
 function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, grants, audit, now = Date.now, production = false }) {
   const router = express.Router();
   const unavailable = res => res.status(503).json({ ok: false, code: "HANDOFF_UNAVAILABLE" });
+  const pilotClosed = () => production && env.ASSISTANT_SUPPORT_PHASE === "pilot" && !pilotWindowOpen(env, now());
   const invalid = res => res.status(400).json({ ok: false, code: "HANDOFF_INPUT_INVALID" });
   const forbidden = res => res.status(403).json({ ok: false, code: "HANDOFF_FORBIDDEN" });
   const ownsFields = (body, fields) => body && !Array.isArray(body) &&
@@ -29,7 +40,8 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
       ? env.NODE_ENV === "production" && env["ASSISTANT_SUPPORT_" + flag] === "true" &&
         env.ACCOUNT_DELETION_API_ENABLED === "false" &&
         !env.FIREBASE_AUTH_EMULATOR_HOST && !env.FIRESTORE_EMULATOR_HOST &&
-        (env.ASSISTANT_SUPPORT_PHASE === "pilot" || env.ASSISTANT_SUPPORT_PHASE === "public")
+        (env.ASSISTANT_SUPPORT_PHASE === "public" ||
+          (env.ASSISTANT_SUPPORT_PHASE === "pilot" && pilotWindowOpen(env, now())))
       : env.NODE_ENV === "test" && env["ASSISTANT_SUPPORT_QA_" + flag] === "true" &&
         /^demo-5a-[a-z0-9-]+$/.test(project ?? "") &&
         /^127\.0\.0\.1:\d+$/.test(env.FIREBASE_AUTH_EMULATOR_HOST ?? "");
@@ -38,9 +50,10 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
       const token = /^Bearer ([^\s]+)$/.exec(req.headers.authorization ?? "");
       const identity = token && await auth.verifyIdToken(token[1], true);
       if (identity?.aud === project && identity.uid) {
-        if (production && env.ASSISTANT_SUPPORT_PHASE === "pilot" && flag === "INTAKE" &&
-            !(env.ASSISTANT_SUPPORT_PILOT_UIDS ?? "").split(",").map(uid => uid.trim()).filter(Boolean).includes(identity.uid)) {
-          return forbidden(res);
+        if (production && env.ASSISTANT_SUPPORT_PHASE === "pilot") {
+          if (pilotClosed()) return unavailable(res);
+          const pilotUids = (env.ASSISTANT_SUPPORT_PILOT_UIDS ?? "").split(",").map(uid => uid.trim()).filter(Boolean);
+          if (!pilotUids.includes(identity.uid)) return forbidden(res);
         }
         res.locals.uid = identity.uid;
         return next();
@@ -59,6 +72,7 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
     const key = createHash("sha256").update(JSON.stringify([uid, category, createdAt.toISOString().slice(0, 10)])).digest("hex");
     try {
       const scope = { _id: key };
+      if (pilotClosed()) return unavailable(res);
       await intake.updateOne(scope, { $setOnInsert: {
         uid, category, createdAt, reference: randomUUID().replaceAll("-", ""),
         status: "open", updatedAt: createdAt, version: 0,
@@ -90,6 +104,7 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
         projection: { _id: 0, reference: 1, category: 1, status: 1, createdAt: 1, updatedAt: 1, assignedTo: 1 },
       }).sort({ reference: 1 }).limit(pageSize + 1).toArray();
       const cases = records.slice(0, pageSize);
+      if (pilotClosed()) return unavailable(res);
       await audit.insertOne({ actor: uid, action: "list", references: cases.map(row => row.reference), at, result: "allowed", expiresAt: new Date(+at + 30 * dayMs) });
       return res.json({ ok: true, cases, next: records.length > pageSize ? cases.at(-1).reference : null,
         canAssign: grant.role === "owner" });
@@ -121,6 +136,7 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
       const change = assignment ? { assignedTo: command.assignedTo } : { status: action.to };
       if (action?.to === "closed") change.expiresAt = new Date(+at + 90 * dayMs);
       // Bind the state change and its audit record to the same atomic write.
+      if (pilotClosed()) return unavailable(res);
       const result = await inbox.updateOne({ ...scope, version: current.version }, {
         $set: { ...change, updatedAt: at },
         $inc: { version: 1 },
@@ -136,4 +152,4 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
   return router;
 }
 
-module.exports = { createAssistantSupportRouter };
+module.exports = { createAssistantSupportRouter, pilotWindowOpen };
