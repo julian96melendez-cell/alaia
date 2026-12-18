@@ -19,26 +19,46 @@ const env = {
 
 async function setup(t, config, {
   now = () => Date.parse(startsAt), onVerify = () => {}, grant = null,
-  onList = () => {}, onCaseLookup = () => {},
+  onList = () => {}, onCaseLookup = () => {}, seed = [], verified = () => true,
 } = {}) {
   const app = express();
   app.use(express.json());
-  const rows = new Map();
+  const rows = new Map(seed.map(row => [row._id, { ...row }]));
+  const matches = (row, query) => Object.entries(query).every(([key, condition]) => {
+    if (condition && typeof condition === "object") {
+      if (Object.hasOwn(condition, "$ne")) return row[key] !== condition.$ne;
+      if (Object.hasOwn(condition, "$gt")) return row[key] > condition.$gt;
+      if (Object.hasOwn(condition, "$in")) return condition.$in.includes(row[key]);
+    }
+    return condition === null ? row[key] == null : row[key] === condition;
+  });
   let clients = 0;
   let authCreated = 0;
   let auditWrites = 0;
   let reviewWrites = 0;
   const intake = {
-    async updateOne({ _id }, { $setOnInsert }) {
-      if (!_id) { reviewWrites++; return { modifiedCount: 1 }; }
-      if (!rows.has(_id)) rows.set(_id, { _id, ...$setOnInsert });
+    async updateOne(query, change) {
+      if (query._id) {
+        if (!rows.has(query._id)) rows.set(query._id, { _id: query._id, ...change.$setOnInsert });
+        return;
+      }
+      const row = [...rows.values()].find(entry => matches(entry, query));
+      if (!row) return { modifiedCount: 0 };
+      reviewWrites++;
+      Object.assign(row, change.$set);
+      row.version += change.$inc.version;
+      (row.history ??= []).push(change.$push.history);
+      return { modifiedCount: 1 };
     },
-    async findOne({ _id, reference }) {
-      if (reference) { onCaseLookup(); return { status: "open", version: 0 }; }
-      return rows.get(_id);
+    async findOne(query) {
+      if (query.reference) onCaseLookup();
+      return [...rows.values()].find(row => matches(row, query));
     },
-    find() {
-      return { sort: () => ({ limit: () => ({ toArray: async () => { onList(); return []; } }) }) };
+    find(query) {
+      return { sort: () => ({ limit: () => ({ toArray: async () => {
+        onList();
+        return [...rows.values()].filter(row => matches(row, query)).map(({ reference, category, status, assignedTo }) => ({ reference, category, status, assignedTo }));
+      } }) }) };
     },
   };
   app.use("/support-cases", createProductionAssistantSupportRouter({
@@ -50,7 +70,7 @@ async function setup(t, config, {
         verifyIdToken: async (token, revoke) => {
           assert.equal(revoke, true);
           onVerify();
-          return { uid: token, aud: token === "other-project" ? "other-project" : "shiboapp-7ec65" };
+          return { uid: token, aud: token === "other-project" ? "other-project" : "shiboapp-7ec65", email_verified: verified(token) };
         },
       };
     },
@@ -60,7 +80,10 @@ async function setup(t, config, {
         assert.equal(name, "5a_support_cases");
         return { collection(name) {
           if (name === "support_cases") return intake;
-          if (name === "support_grants") return { findOne: async () => grant };
+          if (name === "support_grants") return { findOne: async query => {
+            const records = Array.isArray(grant) ? grant : grant ? [grant] : [];
+            return records.find(row => matches(row, query));
+          } };
           return { insertOne: async () => { auditWrites++; } };
         } };
       } };
@@ -167,8 +190,11 @@ test("pilot rechecks expiry after token verification", async t => {
 
 test("pilot does not initiate audit or review writes when a read crosses expiry", async t => {
   let at = Date.parse(expiresAt) - 1;
-  const grant = { role: "owner" };
-  const s = await setup(t, { ...env }, { now: () => at, grant, onList: () => { at++; }, onCaseLookup: () => { at++; } });
+  const grant = { _id: "synthetic", role: "owner", expiresAt: new Date(expiresAt), revokedAt: null };
+  const s = await setup(t, { ...env }, {
+    now: () => at, grant, seed: [{ _id: "test-case", reference: "a".repeat(32), status: "open", version: 0 }],
+    onList: () => { at++; }, onCaseLookup: () => { at++; },
+  });
   assert.equal((await s.call("synthetic")).status, 503);
   assert.deepEqual(s.writes(), [0, 0]);
   at--;
@@ -180,4 +206,61 @@ test("public behavior remains independent of pilot expiry and allowlist", async 
   const s = await setup(t, { ...env, ASSISTANT_SUPPORT_PHASE: "public" }, { now: () => Date.parse(expiresAt) + 1 });
   assert.equal((await s.call("outsider", { category: "privacy_request" })).status, 202);
   assert.equal(s.rows.size, 1);
+});
+
+
+test("public inbox and mutations exclude all pilot evidence, including legacy documents", async t => {
+  const future = new Date(Date.parse(expiresAt) + 86400000);
+  const grants = [
+    { _id: "owner", role: "owner", supportScope: "public", expiresAt: future, revokedAt: null },
+    { _id: "delegate", role: "delegate", supportScope: "public", expiresAt: future, revokedAt: null },
+    { _id: "test-owner", role: "owner", expiresAt: future, revokedAt: null },
+  ];
+  const legacy = { _id: "old", reference: "a".repeat(32), status: "closed", version: 3 };
+  const pilot = { _id: "test", reference: "b".repeat(32), status: "open", version: 0, supportScope: "pilot" };
+  const real = { _id: "real", reference: "c".repeat(32), status: "open", version: 0, supportScope: "public" };
+  const s = await setup(t, { ...env, ASSISTANT_SUPPORT_PHASE: "public" }, { grant: grants, seed: [legacy,pilot,real] });
+  const list = await s.call("owner");
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).cases.map(row => row.reference), [real.reference]);
+  assert.equal((await s.call("test-owner")).status, 403);
+  assert.equal((await s.patch("owner", legacy.reference, { action: "acknowledge", reason: "received" })).status, 404);
+  assert.equal((await s.patch("owner", pilot.reference, { action: "assign", assignedTo: "delegate" })).status, 404);
+  assert.equal((await s.patch("owner", real.reference, { action: "assign", assignedTo: "delegate" })).status, 200);
+  const assigned = await s.call("delegate");
+  assert.equal(assigned.status, 200);
+  assert.deepEqual((await assigned.json()).cases.map(row => row.reference), [real.reference]);
+  assert.equal(s.rows.get("old").version, 3);
+  assert.equal(s.rows.get("test").version, 0);
+});
+
+test("public private inbox requires verified email, but reception remains available to unverified users", async t => {
+  const grant = { _id: "unverified", role: "owner", supportScope: "public", expiresAt: new Date(expiresAt), revokedAt: null };
+  const s = await setup(t, { ...env, ASSISTANT_SUPPORT_PHASE: "public" }, { grant, verified: () => false });
+  assert.equal((await s.call("unverified", { category: "privacy_request" })).status, 202);
+  assert.equal((await s.call("unverified")).status, 403);
+  assert.equal((await s.patch("unverified", "a".repeat(32), { action: "acknowledge", reason: "received" })).status, 403);
+  assert.deepEqual(s.writes(), [0,0]);
+});
+
+test("pilot and public deduplication are separate and pilot cannot read public cases or grants", async t => {
+  const config = { ...env };
+  const grant = { _id: "synthetic", role: "owner", supportScope: "public", expiresAt: new Date(expiresAt), revokedAt: null };
+  const s = await setup(t, config, { grant });
+  const body = { category: "privacy_request" };
+  const pilot = await s.call("synthetic", body);
+  assert.equal(pilot.status, 202);
+  assert.equal((await s.call("synthetic")).status, 403);
+  config.ASSISTANT_SUPPORT_PHASE = "public";
+  const first = await s.call("synthetic", body);
+  const repeat = await s.call("synthetic", body);
+  assert.equal(first.status, 202);
+  assert.equal(repeat.status, 202);
+  const reference = (await first.json()).reference;
+  assert.notEqual((await pilot.json()).reference, reference);
+  assert.equal((await repeat.json()).reference, reference);
+  const list = await s.call("synthetic");
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).cases.map(row => row.reference), [reference]);
+  assert.equal(s.rows.size, 2);
 });

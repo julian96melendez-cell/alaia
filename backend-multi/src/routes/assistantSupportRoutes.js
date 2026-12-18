@@ -26,7 +26,9 @@ function pilotWindowOpen(env, at) {
 function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, grants, audit, now = Date.now, production = false }) {
   const router = express.Router();
   const unavailable = res => res.status(503).json({ ok: false, code: "HANDOFF_UNAVAILABLE" });
+  const publicPhase = () => production && env.ASSISTANT_SUPPORT_PHASE === "public";
   const pilotClosed = () => production && env.ASSISTANT_SUPPORT_PHASE === "pilot" && !pilotWindowOpen(env, now());
+  const recordScope = () => production ? { supportScope: publicPhase() ? "public" : { $ne: "public" } } : {};
   const invalid = res => res.status(400).json({ ok: false, code: "HANDOFF_INPUT_INVALID" });
   const forbidden = res => res.status(403).json({ ok: false, code: "HANDOFF_FORBIDDEN" });
   const ownsFields = (body, fields) => body && !Array.isArray(body) &&
@@ -55,6 +57,7 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
           const pilotUids = (env.ASSISTANT_SUPPORT_PILOT_UIDS ?? "").split(",").map(uid => uid.trim()).filter(Boolean);
           if (!pilotUids.includes(identity.uid)) return forbidden(res);
         }
+        if (publicPhase() && flag === "INBOX" && identity.email_verified !== true) return forbidden(res);
         res.locals.uid = identity.uid;
         return next();
       }
@@ -69,11 +72,14 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
     const { uid } = res.locals;
     const { category } = req.body;
     const createdAt = new Date(now());
-    const key = createHash("sha256").update(JSON.stringify([uid, category, createdAt.toISOString().slice(0, 10)])).digest("hex");
+    const keyParts = [uid, category, createdAt.toISOString().slice(0, 10)];
+    if (publicPhase()) keyParts.push("public");
+    const key = createHash("sha256").update(JSON.stringify(keyParts)).digest("hex");
     try {
-      const scope = { _id: key };
+      const scope = { _id: key, ...recordScope() };
       if (pilotClosed()) return unavailable(res);
       await intake.updateOne(scope, { $setOnInsert: {
+        ...(production ? { supportScope: publicPhase() ? "public" : "pilot" } : {}),
         uid, category, createdAt, reference: randomUUID().replaceAll("-", ""),
         status: "open", updatedAt: createdAt, version: 0,
       } }, { upsert: true }).catch(error => {
@@ -88,7 +94,7 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
   });
 
   async function reviewer(uid, at) {
-    return grants.findOne({ _id: uid, role: { $in: ["owner", "delegate"] }, revokedAt: null, expiresAt: { $gt: at } });
+    return grants.findOne({ _id: uid, ...recordScope(), role: { $in: ["owner", "delegate"] }, revokedAt: null, expiresAt: { $gt: at } });
   }
 
   router.get("/inbox", async (req, res) => {
@@ -99,13 +105,13 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
     try {
       const grant = await reviewer(uid, at);
       if (!grant) return forbidden(res);
-      const scope = grant.role === "owner" ? {} : { assignedTo: uid };
+      const scope = { ...recordScope(), ...(grant.role === "owner" ? {} : { assignedTo: uid }) };
       const records = await inbox.find({ ...scope, ...(after ? { reference: { $gt: after } } : {}) }, {
         projection: { _id: 0, reference: 1, category: 1, status: 1, createdAt: 1, updatedAt: 1, assignedTo: 1 },
       }).sort({ reference: 1 }).limit(pageSize + 1).toArray();
       const cases = records.slice(0, pageSize);
       if (pilotClosed()) return unavailable(res);
-      await audit.insertOne({ actor: uid, action: "list", references: cases.map(row => row.reference), at, result: "allowed", expiresAt: new Date(+at + 30 * dayMs) });
+      await audit.insertOne({ ...(production ? { supportScope: publicPhase() ? "public" : "pilot" } : {}), actor: uid, action: "list", references: cases.map(row => row.reference), at, result: "allowed", expiresAt: new Date(+at + 30 * dayMs) });
       return res.json({ ok: true, cases, next: records.length > pageSize ? cases.at(-1).reference : null,
         canAssign: grant.role === "owner" });
     } catch {
@@ -127,7 +133,7 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
       const grant = await reviewer(uid, at);
       if (!grant || (assignment && grant.role !== "owner")) return forbidden(res);
       if (assignment && (await reviewer(command.assignedTo, at))?.role !== "delegate") return invalid(res);
-      const scope = { reference, ...(grant.role === "delegate" ? { assignedTo: uid } : {}) };
+      const scope = { reference, ...recordScope(), ...(grant.role === "delegate" ? { assignedTo: uid } : {}) };
       const current = await inbox.findOne(scope, { projection: { status: 1, version: 1 } });
       if (!current) return res.status(404).json({ ok: false, code: "CASE_UNAVAILABLE" });
       if (current.status === "closed" || (!assignment && !action.from.includes(current.status))) {
