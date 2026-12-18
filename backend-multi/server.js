@@ -271,6 +271,13 @@ app.use("/api/express-firebase-link-review", authLimiter,
 // The first rollout only exposes the closed routes. Opening them requires a separate release.
 app.use("/api/mobile/account", authLimiter,
   require("./src/routes/accountDeletionRoutes").createAccountDeletionRouter());
+const assistantSupportLimiter = rateLimit({
+  ...limiterBaseConfig,
+  windowMs: 60 * 1000,
+  max: 12,
+});
+app.use("/api/mobile/assistant/support-cases", assistantSupportLimiter,
+  require("./src/routes/assistantSupportProduction").createProductionAssistantSupportRouter());
 app.use("/api/stripe", stripeRoutes);
 
 // Ruta pública para catálogo
