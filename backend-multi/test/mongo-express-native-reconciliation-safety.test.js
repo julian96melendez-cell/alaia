@@ -111,7 +111,7 @@ function infrastructure({ roles, existing = [], writeFault, cleanupFault, primar
       };
     }
   }
-  const loadDependencies = () => ({ driver: { MongoClient }, Mongoose: null, version: '7.0.0' });
+  const loadDependencies = () => ({ driver: { MongoClient }, Mongoose: null, version: '7.10.1' });
   const createRuntime = () => {
     const client = new MongoClient();
     return { mongoose: { async connect() { calls.push('mongooseConnect'); }, async disconnect() { calls.push('mongooseDisconnect'); }, connection: { name: database, getClient: () => client } }, models: {} };
@@ -228,7 +228,7 @@ test('real SIGTERM in local child exercises CLI handler with a blocked FAKE conn
     class Client {db(){throw Error('No database calls permitted');} async connect(){process.send('blocked');await new Promise(resolve=>activeSignal.addEventListener('abort',resolve,{once:true}));} async close(){}}
     const database=process.argv[3],configuration={ALAIA_MONGO_TEST_URI:'mongodb+srv://alaia_integration_test:fixture@fixture.mongodb.net/'+database,ALAIA_MONGO_TEST_DB:database,ALAIA_MONGO_TEST_CONFIRM:database,ALAIA_MONGO_TEST_LEDGER_PATH:process.argv[2]};
     vm.runInNewContext(entry,{module,require:requireDouble,AbortController,process,console,setTimeout,clearTimeout,safeSummary:runner.safeSummary,
-      main(_env,options){activeSignal=options.signal;return runner.main(configuration,{...options,loadDependencies:()=>({version:'7.0.0',driver:{MongoClient:Client},Mongoose:null})});}});
+      main(_env,options){activeSignal=options.signal;return runner.main(configuration,{...options,loadDependencies:()=>({version:'7.10.1',driver:{MongoClient:Client},Mongoose:null})});}});
   `;
   const child = spawn(process.execPath, ['-e', source, modulePath, file, database], { env: {}, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   let stdout = '', stderr = ''; child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });

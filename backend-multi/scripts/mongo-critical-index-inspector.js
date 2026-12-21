@@ -150,7 +150,7 @@ async function readCursor(cursor, limit) {
   try {
     for (;;) { const item = await cursor.next(); if (item === null) return records; records.push(item); assert.ok(records.length <= limit); }
   } finally {
-    try { await cursor.close({ timeoutMS: 2000 }); }
+    try { await cursor.close(); }
     catch (error) { throw new MetadataCleanupError('Metadata cursor cleanup failed', { cause: error }); }
   }
 }
@@ -174,15 +174,15 @@ async function main(env = process.env, dependencies = {}) {
   const check = () => { if (dependencies.signal?.aborted) { state.interrupted = true; throw Error(); } };
   try {
     const config = validateConfig(env); check(); state.stage = 'driver';
-    const driver = (dependencies.loadDriver || (() => { assert.equal(require('mongodb/package.json').version, '7.0.0'); return require('mongodb'); }))();
+    const driver = (dependencies.loadDriver || (() => { assert.equal(require('mongodb/package.json').version, '7.10.1'); return require('mongodb'); }))();
     check(); state.stage = 'connect';
     state.substage = 'client_construction';
-    client = new driver.MongoClient(config.uri, { dbName: config.database, maxPoolSize: 1, minPoolSize: 0, maxConnecting: 1, serverSelectionTimeoutMS: 15000, connectTimeoutMS: 10000, waitQueueTimeoutMS: 2000, socketTimeoutMS: 5000, timeoutMS: 3000, retryReads: false, retryWrites: false, readPreference: 'primary', tls: true, mongodbLogComponentSeverities: { default: 'off' } });
+    client = new driver.MongoClient(config.uri, { dbName: config.database, maxPoolSize: 1, minPoolSize: 0, maxConnecting: 1, serverSelectionTimeoutMS: 15000, connectTimeoutMS: 10000, waitQueueTimeoutMS: 2000, socketTimeoutMS: 2000, retryReads: false, retryWrites: false, readPreference: 'primary', tls: true, mongodbLogComponentSeverities: { default: 'off' } });
     client.on?.('error', error => { state.failed = true; state.eventDiagnostic = mergeDiagnostics(state.eventDiagnostic, diagnoseFailure(error, 'connection_error')); state.stage = 'connection_error'; });
     state.substage = 'client_connect';
     await client.connect(); state.connectionEstablished = true; check();
     state.substage = 'namespace_identity';
-    const scope = metadataScope(client, config), options = { timeoutMS: 3000, maxTimeMS: 3000 };
+    const scope = metadataScope(client, config), options = { maxTimeMS: 3000 };
     state.substage = null; state.stage = 'collection_metadata';
     const metadata = await readCursor(scope.collections(options), 3), seen = new Set();
     for (const item of metadata) { assert.ok(item && collections.includes(item.name) && !seen.has(item.name)); seen.add(item.name); }

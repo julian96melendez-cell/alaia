@@ -68,7 +68,7 @@ function fakeDriver({ plan = {}, records = data(), realClient = false } = {}) {
     async close() { await step('client:close'); }
   }
   function cursor(kind, name, filterOrPipeline, options) {
-    assert.equal(options.signal, undefined); assert.ok(options.timeoutMS > 0 && options.timeoutMS <= options.maxTimeMS);
+    assert.equal(options.signal, undefined); assert.ok(options.maxTimeMS > 0 && options.maxTimeMS <= 2000); assert.equal(options.timeoutMS, undefined);
     assert.ok(options.session); assert.equal(options.session.client, clients[0]);
     events.push({ stage: 'cursor:create', kind, name, filterOrPipeline, options });
     let limit;
@@ -125,7 +125,7 @@ test('native reader: explicit connect, finite options accepted by real driver 7,
   await h.reader.connect(input); assert.equal(h.clients.length, 1); assert.ok(h.clients[0] instanceof MongoClient);
   const options = h.clients[0].options;
   assert.equal(options.maxPoolSize, 6); assert.equal(options.minPoolSize, 0); assert.equal(options.maxConnecting, 2);
-  assert.equal(options.serverSelectionTimeoutMS, 1000); assert.equal(options.waitQueueTimeoutMS, 1000); assert.equal(options.connectTimeoutMS, 2000); assert.equal(options.socketTimeoutMS, 3000); assert.equal(options.timeoutMS, 2000);
+  assert.equal(options.serverSelectionTimeoutMS, 1000); assert.equal(options.waitQueueTimeoutMS, 1000); assert.equal(options.connectTimeoutMS, 2000); assert.equal(options.socketTimeoutMS, 2000); assert.equal(options.timeoutMS, undefined);
   assert.equal(options.retryReads, false); assert.equal(options.monitorCommands, false);
   assert.equal((await h.call()).statusCode, 200); await h.reader.close();
   assert.equal(h.reader.stats().phase, 'closed'); assert.equal((await h.call()).statusCode, 503);
@@ -180,17 +180,15 @@ test('native reader: event source projection and missing-source behavior preserv
   records.events = null; const missing = transport(); missing.req.params.caseKey = 'event:' + EVENT;
   await h.reader.handlers.detail(missing.req, missing.res); assert.equal(missing.res.statusCode, 404); assert.equal(missing.res.body.code, 'REVIEW_NOT_FOUND');
 });
-test('native reader: real driver CSOT wire preparation cannot expand command cap', async t => {
+test('native reader: real driver wire preparation preserves server-side command cap', async t => {
   const h = await fixture(t); await h.call('detail');
   const root = path.dirname(require.resolve('mongodb'));
-  const { CSOTTimeoutContext } = require(path.join(root, 'timeout.js'));
   const { Connection } = require(path.join(root, 'cmap/connection.js'));
   const { ReadPreference } = require('mongodb');
   const fakeConnection = { description: { type: 'RSPrimary' }, supportsOpMsg: true, hasSessionSupport: false };
   for (const event of h.events.filter(event => event.stage === 'cursor:create')) {
-    const cap = event.options.timeoutMS;
-    const context = new CSOTTimeoutContext({ timeoutMS: cap, serverSelectionTimeoutMS: 1000 });
-    const message = Connection.prototype.prepareCommand.call(fakeConnection, 'native_fixture', { find: 'cases', maxTimeMS: event.options.maxTimeMS }, { readPreference: ReadPreference.primary, timeoutContext: context });
+    const cap = event.options.maxTimeMS;
+    const message = Connection.prototype.prepareCommand.call(fakeConnection, 'native_fixture', { find: 'cases', maxTimeMS: event.options.maxTimeMS }, { readPreference: ReadPreference.primary });
     assert.ok(message.command.maxTimeMS > 0 && message.command.maxTimeMS <= cap);
     assert.ok(cap <= 2000);
   }
@@ -286,16 +284,16 @@ test('native reader: shutdown during initial connect waits for connection/cleanu
 test('native reader: real driver session/wire construction keeps one transaction snapshot without contacting MongoDB', async t => {
   const root = path.dirname(require.resolve('mongodb'));
   const { Connection } = require(path.join(root, 'cmap/connection.js'));
-  const { CSOTTimeoutContext } = require(path.join(root, 'timeout.js'));
   const { ReadPreference } = require('mongodb');
-  const client = new MongoClient(input.uri, { timeoutMS: 2000 }), session = client.startSession({ causalConsistency: false, defaultTimeoutMS: 2000 });
+  const client = new MongoClient(input.uri, { socketTimeoutMS: 2000 }), session = client.startSession({ causalConsistency: false });
   t.after(async () => { if (session.inTransaction()) session.transaction.transition('TRANSACTION_ABORTED'); await session.endSession(); await client.close(); });
   session.startTransaction({ readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary', maxCommitTimeMS: 2000 });
   const connection = { description: { type: 'RSPrimary' }, supportsOpMsg: true, hasSessionSupport: true };
   const commands = [];
   for (const command of [{ find: 'cases', filter: { _id: new ObjectId(CASE) } }, { find: 'orders', filter: { _id: new ObjectId(ID) } }, { aggregate: 'audits', pipeline: auditPipeline(new ObjectId(CASE), { page: 1, limit: 25 }), cursor: {} }]) {
-    const context = new CSOTTimeoutContext({ timeoutMS: 1000, serverSelectionTimeoutMS: 1000 });
-    commands.push(Connection.prototype.prepareCommand.call(connection, 'native_fixture', command, { session, readPreference: ReadPreference.primary, timeoutContext: context }).command);
+    commands.push(Connection.prototype.prepareCommand.call(connection, 'native_fixture', { ...command, maxTimeMS: 1000 }, { session, readPreference: ReadPreference.primary }).command);
+    // The patched driver advances transaction state after a successful server reply.
+    require(path.join(root, 'sessions.js')).updateSessionFromResponse(session, { ok: 1 });
   }
   assert.equal(commands[0].readConcern.level, 'snapshot'); assert.equal(commands[0].startTransaction, true);
   assert.equal(commands[1].startTransaction, undefined);
@@ -303,19 +301,19 @@ test('native reader: real driver session/wire construction keeps one transaction
     assert.equal(command.autocommit, false); assert.deepEqual(command.lsid, commands[0].lsid); assert.deepEqual(command.txnNumber, commands[0].txnNumber);
     assert.ok(command.maxTimeMS > 0 && command.maxTimeMS <= 1000);
   }
-  const cursor = client.db('native_fixture').collection('cases').find({}, { session, timeoutMS: 100, maxTimeMS: 100 });
-  assert.equal(cursor.cursorOptions.timeoutMS, 100); // Manual transaction permits per-command CSOT.
-  await cursor.close({ timeoutMS: 100 });
+  const cursor = client.db('native_fixture').collection('cases').find({}, { session, maxTimeMS: 100 });
+  assert.equal(cursor.cursorOptions.maxTimeMS, 100);
+  await cursor.close();
   // Only local state was exercised: never call next(), connect(), commit() or abort().
   session.transaction.transition('TRANSACTION_ABORTED'); await session.endSession(); await client.close();
 });
 test('native reader: driver accepts cursor lifetime options and explicit cleanup API without starting an operation', async () => {
-  const client = new MongoClient(input.uri, { timeoutMS: 2000 }), session = client.startSession();
+  const client = new MongoClient(input.uri, { socketTimeoutMS: 2000 }), session = client.startSession();
   const collection = client.db('native_fixture').collection('orders');
-  const cursor = collection.aggregate(listPipeline({ page: 1, limit: 25 }, names, new Date()), { session, timeoutMS: 100, maxTimeMS: 100, readPreference: 'primary' });
-  assert.equal(cursor.cursorOptions.timeoutMS, 100); assert.equal(cursor.cursorOptions.maxTimeMS, 100);
+  const cursor = collection.aggregate(listPipeline({ page: 1, limit: 25 }, names, new Date()), { session, maxTimeMS: 100, readPreference: 'primary' });
+  assert.equal(cursor.cursorOptions.timeoutMS, undefined); assert.equal(cursor.cursorOptions.maxTimeMS, 100);
   assert.equal(cursor.signal, undefined); assert.equal(cursor.abortListener, undefined);
-  await cursor.close({ timeoutMS: 100 }); await session.endSession({ timeoutMS: 100 }); await client.close();
+  await cursor.close(); await session.endSession(); await client.close();
 });
 
 test('native reader: already disconnected transport admits no work or session', async t => {
@@ -340,7 +338,8 @@ test('native reader: commit timeout waits for sequential abort and session clean
   assert.ok(stages.indexOf('abort') > stages.indexOf('commit'));
   assert.ok(stages.indexOf('endSession') > stages.indexOf('abort'));
   assert.equal(h.reader.stats().operations, 0); assert.equal(h.reader.stats().openSessions, 0);
-  for (const event of h.events.filter(event => ['cursor:close', 'abort', 'endSession'].includes(event.stage))) assert.equal(event.options.timeoutMS, 2000);
+  assert.equal(h.clients[0].capturedOptions.socketTimeoutMS, 2000);
+  assert.equal(h.clients[0].capturedOptions.waitQueueTimeoutMS, 1000);
 });
 test('native reader: exhausted budget prevents the first operation, not merely later queries', async t => {
   const h = await fixture(t), request = transport();
@@ -398,10 +397,10 @@ test('native reader: fresh import has no driver loading, connection, session or 
 test('native reader: direct dependency, lockfile and installed driver are pinned to the same version', () => {
   const backend = path.resolve(__dirname, '..');
   const current = JSON.parse(fs.readFileSync(path.join(backend, 'package-lock.json'), 'utf8'));
-  assert.equal(require('../package.json').dependencies.mongodb, '7.0.0');
-  assert.equal(require('mongodb/package.json').version, '7.0.0');
-  assert.equal(current.packages['node_modules/mongodb'].version, '7.0.0');
-  assert.equal(current.packages[''].dependencies.mongodb, '7.0.0');
+  assert.equal(require('../package.json').dependencies.mongodb, '7.10.1');
+  assert.equal(require('mongodb/package.json').version, '7.10.1');
+  assert.equal(current.packages['node_modules/mongodb'].version, '7.10.1');
+  assert.equal(current.packages[''].dependencies.mongodb, '7.10.1');
 });
 test('native reader: enabled construction alone has no client, session or pool activity', async () => {
   const h = fakeDriver(), reader = createNativeReconciliationReader({ env: enabled, driver: h.driver });

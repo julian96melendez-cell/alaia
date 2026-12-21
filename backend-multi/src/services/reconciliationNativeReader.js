@@ -8,7 +8,7 @@ const { parseKey, caseDTO, fail } = require('./reconciliationContracts');
 
 const publicCodes = new Set(['REVIEW_READ_TIMEOUT', 'REVIEW_INVALID_REFERENCE', 'REVIEW_REFERENCE_CONFLICT', 'REVIEW_NOT_FOUND']);
 function safeError(error) {
-  if (error?.name === 'MongoOperationTimeoutError' || error?.code === 50 || error?.codeName === 'MaxTimeMSExpired') return fail('REVIEW_READ_TIMEOUT', 504);
+  if (['MongoOperationTimeoutError', 'MongoNetworkTimeoutError'].includes(error?.name) || error?.code === 50 || error?.codeName === 'MaxTimeMSExpired') return fail('REVIEW_READ_TIMEOUT', 504);
   if (publicCodes.has(error?.publicCode)) return fail(error.publicCode, error.statusCode);
   return fail('REVIEW_UNAVAILABLE', 503);
 }
@@ -19,7 +19,7 @@ function createNativeReconciliationReader({ env = process.env, driver } = {}) {
   const config = getNativeReaderConfig(env);
   if (!config.enabled) return null;
   if (!driver) {
-    if (require('mongodb/package.json').version !== '7.0.0') throw new Error('Unsupported native reconciliation driver');
+    if (require('mongodb/package.json').version !== '7.10.1') throw new Error('Unsupported native reconciliation driver');
     driver = require('mongodb');
   }
   const { MongoClient, ObjectId } = driver;
@@ -37,8 +37,8 @@ function createNativeReconciliationReader({ env = process.env, driver } = {}) {
   const commandOptions = (budget, session) => {
     ready(); sessionCheck(session);
     const cap = Math.min(config.mongoMaxTimeMS, budget.maxTimeMS());
-    // CSOT may replace maxTimeMS, so its own deadline must not exceed this cap.
-    return { session, maxTimeMS: cap, timeoutMS: cap, readPreference: 'primary' };
+    // The patched driver uses server-side maxTimeMS and finite transport limits.
+    return { session, maxTimeMS: cap, readPreference: 'primary' };
   };
   async function cursorRead(kind, name, filterOrPipeline, budget, session, projection) {
     const options = commandOptions(budget, session);
@@ -55,29 +55,29 @@ function createNativeReconciliationReader({ env = process.env, driver } = {}) {
     } finally {
       // No AbortSignal: avoid the driver's detached cursor-close abort listener.
       // Never race close against the query or detach cleanup from its promise.
-      try { await cursor.close({ timeoutMS: config.cleanupTimeoutMS }); }
+      try { await cursor.close(); }
       catch (error) { phase = 'failed'; throw safeError(error); }
     }
   }
   async function sessionRead(fn, budget, snapshot) {
     ready(); budget.maxTimeMS();
-    const session = client.startSession({ causalConsistency: false, defaultTimeoutMS: config.cleanupTimeoutMS });
+    const session = client.startSession({ causalConsistency: false });
     if (session.client !== client) throw fail('REVIEW_UNAVAILABLE', 503);
     ownedSessions.add(session); openSessions++;
     try {
       if (snapshot) session.startTransaction({ readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary', maxCommitTimeMS: Math.min(config.mongoMaxTimeMS, budget.maxTimeMS()) });
       const result = await fn(session);
       budget.maxTimeMS();
-      if (snapshot) await session.commitTransaction({ timeoutMS: Math.min(config.mongoMaxTimeMS, budget.maxTimeMS()) });
+      if (snapshot) await session.commitTransaction();
       budget.maxTimeMS();
       return result;
     } catch (error) { throw safeError(error); }
     finally {
       try {
-        if (session.inTransaction()) await session.abortTransaction({ timeoutMS: config.cleanupTimeoutMS });
+        if (session.inTransaction()) await session.abortTransaction();
       } catch (error) { phase = 'failed'; throw safeError(error); }
       finally {
-        try { await session.endSession({ timeoutMS: config.cleanupTimeoutMS }); }
+        try { await session.endSession(); }
         catch (error) { phase = 'failed'; throw safeError(error); }
         finally { ownedSessions.delete(session); openSessions--; }
       }
@@ -127,9 +127,11 @@ function createNativeReconciliationReader({ env = process.env, driver } = {}) {
           client = new MongoClient(uri, {
             dbName: database, appName: 'alaia-reconciliation-native-prototype',
             maxPoolSize: config.maxPoolSize, minPoolSize: 0, maxConnecting: 2,
-            serverSelectionTimeoutMS: config.serverSelectionTimeoutMS, connectTimeoutMS: config.connectTimeoutMS,
-            waitQueueTimeoutMS: config.waitQueueTimeoutMS, socketTimeoutMS: config.socketTimeoutMS,
-            timeoutMS: config.mongoMaxTimeMS, retryReads: false, retryWrites: false, readPreference: 'primary',
+            serverSelectionTimeoutMS: Math.min(config.serverSelectionTimeoutMS, config.cleanupTimeoutMS, config.mongoMaxTimeMS),
+            connectTimeoutMS: Math.min(config.connectTimeoutMS, config.cleanupTimeoutMS, config.mongoMaxTimeMS),
+            waitQueueTimeoutMS: Math.min(config.waitQueueTimeoutMS, config.cleanupTimeoutMS, config.mongoMaxTimeMS),
+            socketTimeoutMS: Math.min(config.socketTimeoutMS, config.cleanupTimeoutMS, config.mongoMaxTimeMS),
+            retryReads: false, retryWrites: false, readPreference: 'primary',
             monitorCommands: false, mongodbLogComponentSeverities: { default: 'off' },
           });
           await client.connect();

@@ -42,7 +42,7 @@ function gitState(base = root) {
 function runtime() {
   const driverPackage = path.join(root, 'backend-multi/node_modules/mongodb/package.json');
   const version = JSON.parse(readRegular(driverPackage)).version;
-  if (version !== '7.0.0') throw Error();
+  if (version !== '7.10.1') throw Error();
   return { nodeVersion: process.version, nodePath: fs.realpathSync(process.execPath), mongodbVersion: version, driverPackageSHA256: crypto.createHash('sha256').update(readRegular(driverPackage)).digest('hex') };
 }
 function writePrivate(dir, name, value) {
