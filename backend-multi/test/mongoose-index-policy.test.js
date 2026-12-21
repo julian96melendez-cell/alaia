@@ -11,7 +11,7 @@ const optionalUtility = 'scripts/crearAdminTemporal.js';
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 
 function sandbox(environment, failConnection = false) {
-  const settings = {}, connections = [], calls = [];
+  const settings = {}, connections = [], calls = [], logs = [];
   let disconnected;
   const settled = new Promise(resolve => { disconnected = resolve; });
   const mongoose = {
@@ -37,7 +37,7 @@ function sandbox(environment, failConnection = false) {
   const module = { exports: {} };
   const context = {
     module, exports: module.exports, process: { env, exitCode: 0 },
-    console: { log() {}, error() {}, warn() {} },
+    console: { log(...args) { logs.push(args); }, error() {}, warn() {} },
     require(name) {
       if (name === 'mongoose') return mongoose;
       if (name === 'dotenv') return { config() {} };
@@ -49,7 +49,7 @@ function sandbox(environment, failConnection = false) {
       throw Error('Forbidden dependency');
     },
   };
-  return { context, module, settings, connections, calls, settled };
+  return { context, module, settings, connections, calls, settled, logs, mongoose };
 }
 
 test('shared connection explicitly disables index/collection creation in every environment', async () => {
@@ -63,6 +63,9 @@ test('shared connection explicitly disables index/collection creation in every e
       serverSelectionTimeoutMS: 10000, autoIndex: false, autoCreate: false,
     });
     assert.deepEqual(fake.calls, []);
+    const diagnostic = fake.logs.find(([message]) => message === "5A_COORDINATOR_DB_DIAGNOSTIC");
+    assert.ok(diagnostic);
+    assert.deepEqual(JSON.parse(diagnostic[1]), { database: "unrecognized", collectionLookup: "unavailable" });
   }
 });
 

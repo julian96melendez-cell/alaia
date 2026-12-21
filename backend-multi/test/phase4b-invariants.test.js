@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
+const { createOrderWriteCoordinatorFixture } = require('./orderWriteCoordinatorFixture');
 const { spawnSync } = require('node:child_process');
 const Orden = require('../src/models/Orden');
 const Counter = require('../src/models/Counter');
@@ -100,20 +101,22 @@ function load(file, mocks) {
 }
 test('active web checkout requires cookie auth and invokes the shared lifecycle', async () => {
  const routes = new Map(); let call; const auth = () => {}; const router = { post: (p, ...h) => routes.set(p, h), get: (p, ...h) => routes.set(p, h) };
- load('src/routes/stripeRoutes.js', { express: { Router: () => router }, '../middleware/auth': { proteger: auth }, '../models/Orden': {}, '../models/Producto': {}, '../payments/stripeService': {}, '../controllers/ordenController': {}, '../payments/stripeWebhookController': {}, '../services/checkoutLifecycle': { getLifecycle: mode => { assert.equal(mode, 'web'); return { prepare: async input => { call = input; return { order: { _id: A }, checkoutUrl: 'https://checkout.stripe.com/fixture' }; } }; } } });
+ const coordinator = createOrderWriteCoordinatorFixture();
+ load('src/routes/stripeRoutes.js', { '../services/orderWriteCoordinator': coordinator, express: { Router: () => router }, '../middleware/auth': { proteger: auth }, '../models/Orden': {}, '../models/Producto': {}, '../payments/stripeService': {}, '../controllers/ordenController': {}, '../payments/stripeWebhookController': {}, '../services/checkoutLifecycle': { getLifecycle: mode => { assert.equal(mode, 'web'); return { prepare: async input => { call = input; return { order: { _id: A }, checkoutUrl: 'https://checkout.stripe.com/fixture' }; } }; } } });
  const handlers = routes.get('/checkout'); assert.equal(handlers[0], auth);
- let body; const res = { status: () => res, json: value => { body = value; } };
+ let body; const res = { statusCode: 200, status: code => { res.statusCode=code; return res; }, json: value => { body = value; res.writableEnded=true; return res; } };
  await handlers.at(-1)({ usuario: { _id: A }, headers: { 'idempotency-key': 'fixture-web-intention-00001' }, body: { userId: 'untrusted' } }, res);
- assert.equal(call.uid, `web:${A}`); assert.equal(body.ok, true); assert.equal(Object.hasOwn(body.data, 'clientSecret'), false);
+ assert.deepEqual(coordinator.admissions,[{source:'stripe-checkout',settled:true}]); assert.equal(call.uid, `web:${A}`); assert.equal(body.ok, true); assert.equal(Object.hasOwn(body.data, 'clientSecret'), false);
 });
 test('signed simulated webhook with wrong correlation cannot mutate order or stock', async () => {
  for (const type of ['payment_intent.succeeded', 'payment_intent.payment_failed', 'payment_intent.canceled', 'charge.refunded', 'refund.updated', 'checkout.session.completed']) {
- const doc = order(); doc.stripePaymentIntentId = ''; let writes = 0;
+ const doc = order(); doc.stripePaymentIntentId = ''; let writes = 0; const ledger = [];
  const event = { id: 'evt_fixture', type, data: { object: { id: type.startsWith('payment_intent.') ? 'pi_fixture' : 'cs_fixture', payment_intent: 'pi_fixture', amount: 1000, amount_received: 1000, currency: 'usd', metadata: { ordenId: A, firebaseUserId: 'fixture-buyer', checkoutCorrelation: 'wrong-fixture' } } } };
- const controller = load('src/payments/stripeWebhookController.js', { '../models/Orden': { findById: () => ({ select: async () => doc }), updateOne: async () => { writes++; } }, '../models/WebhookEvent': { create: async p => p, updateOne: async () => ({}) }, './stripeService': { construirEventoDesdeWebhook: () => event, stripe: { paymentIntents: { retrieve: async () => ({ ...event.data.object, id: 'pi_fixture' }) } }, resumirEventoStripe: () => ({ eventId: event.id, eventType: event.type, ordenId: A }) } });
+ const forbidden = () => assert.fail('Unexpected financial, email or Firebase effect');
+ const controller = load('src/payments/stripeWebhookController.js', { '../services/checkoutLifecycle': { getLifecycle: forbidden }, '../services/emailService': { enviarCorreoOrdenPagada: forbidden }, '../services/firestoreOrderSync': { updateFirestoreOrderFromStripe: forbidden }, '../models/Orden': { findById: () => ({ select: async () => doc }), updateOne: async () => { writes++; } }, '../models/WebhookEvent': { create: async p => ({ ...p, _id: 'fixture-ledger' }), updateOne: async (_filter, update) => { ledger.push(update.$set.status); return {}; } }, './stripeService': { construirEventoDesdeWebhook: () => event, stripe: { paymentIntents: { retrieve: async () => ({ ...event.data.object, id: 'pi_fixture' }) } }, resumirEventoStripe: () => ({ eventId: event.id, eventType: event.type, ordenId: A }) } });
  let status = 200; const res = { status: n => { status = n; return res; }, json: () => res, send: () => res };
  await controller.procesarWebhookStripe({ headers: { 'stripe-signature': 'simulated-signature' }, body: Buffer.from('{}') }, res);
- assert.equal(writes, 0); assert.equal(doc.estadoPago, 'fallido'); assert.ok(status >= 400);
+ assert.equal(writes, 0); assert.equal(doc.estadoPago, 'fallido'); assert.equal(status, 409); assert.deepEqual(ledger, ['failed']);
  }
 });
 test('real Mongoose save persists trusted late payment with expected-state filter and session', async () => {

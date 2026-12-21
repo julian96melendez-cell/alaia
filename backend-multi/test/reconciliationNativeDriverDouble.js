@@ -33,7 +33,8 @@ function createDriverDouble({ state, business, cases, audits }) {
       return { databaseName: database, collection(name) {
         assert.ok(['orders', 'events', 'cases', 'audits'].includes(name));
         function cursor(kind, filter, options) {
-          assert.ok(options.timeoutMS > 0 && options.timeoutMS <= options.maxTimeMS);
+          assert.ok(Number.isInteger(options.maxTimeMS) && options.maxTimeMS > 0 && options.maxTimeMS <= 2000);
+          assert.equal(options.timeoutMS, undefined);
           const session = options.session; let limit;
           return {
             limit(value) { limit = value; return this; },

@@ -51,6 +51,18 @@ function startServerSandbox({ env, state, routerModule, business, cases, audits,
       if (state.mainError) throw state.mainError; connection.readyState = 1; events.push('main:ready');
     },
     './src/routes/adminReconciliationRoutes': routerModule,
+    // Account linkage has a dedicated Firebase/Mongo integration suite.
+    './src/routes/expressFirebaseLinkReviewRoutes': { createExpressFirebaseLinkReviewRouter: () => routeSentinel },
+    './src/routes/assistantSupportProduction': (() => {
+      const { createProductionAssistantSupportRouter } = require('../src/routes/assistantSupportProduction');
+      return {
+        createProductionAssistantSupportRouter: () => createProductionAssistantSupportRouter({
+          env,
+          createAuth: () => assert.fail('Closed support must not initialize Firebase Auth'),
+          createClient: () => assert.fail('Closed support must not initialize persistence'),
+        }),
+      };
+    })(),
     './src/routes/accountDeletionRoutes': (() => {
       const { createAccountDeletionRouter } = require('../src/routes/accountDeletionRoutes');
       return {

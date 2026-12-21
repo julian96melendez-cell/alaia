@@ -8,6 +8,7 @@ const http = require("node:http");
 const crypto = require("node:crypto");
 const express = require("express");
 const Stripe = require("stripe");
+const { createOrderWriteCoordinatorFixture } = require("./orderWriteCoordinatorFixture");
 const secret = "whsec_synthetic_http_fixture";
 const privateText = "PRIVATE_WEBHOOK_SENTINEL";
 const sdk = new Stripe("sk_test_synthetic_unused");
@@ -77,7 +78,9 @@ async function harness(t, mode = "success") {
     "../services/emailService":{enviarCorreoOrdenPagada:forbidden},
     "../services/firestoreOrderSync":{updateFirestoreOrderFromStripe:forbidden},
   }, logs, {EMAIL_ON_PAYMENT:"false"});
+  const coordinator = createOrderWriteCoordinatorFixture();
   const router = load("routes/stripeRoutes.js", {
+    "../services/orderWriteCoordinator": coordinator,
     express, crypto, mongoose:{}, "../models/Orden":{}, "../models/Producto":{},
     "../services/checkoutLifecycle":{prepareCheckout:forbidden,getLifecycle:forbidden},
     "../dto/publicOrder":{toPublicOrder:forbidden}, "../middleware/auth":{proteger:forbidden},
@@ -106,7 +109,7 @@ async function harness(t, mode = "success") {
       req.setTimeout(3000,()=>req.destroy(Error("Local HTTP timeout")));req.on("error",reject);req.end(body);
     });
   }
-  return {request,logs,calls,state:()=>ledgerState};
+  return {request,logs,calls,state:()=>ledgerState,coordinator};
 }
 for(const mode of ["invalid","altered","expired","missing","content_type"]) {
   test(`HTTP ${mode}: rejects before event processing or persistence; logs are redacted`,async t=>{
@@ -117,6 +120,7 @@ for(const mode of ["invalid","altered","expired","missing","content_type"]) {
     assert.equal(result.status,mode==="content_type"?415:400);
     assert.equal(h.calls.summary,0);assert.equal(h.calls.ledgerCreate,0);assert.equal(h.calls.ledgerUpdate,0);
     assert.equal(h.calls.orderRead,0);assert.equal(h.calls.financial,0);
+    assert.deepEqual(h.coordinator.admissions, ["missing","content_type"].includes(mode) ? [] : [{source:"stripe-webhook",settled:true}]);
     const visible=JSON.stringify(h.logs)+result.text;
     for(const sentinel of [secret,privateText,signed,original,"No signatures found","Timestamp outside"]) assert.ok(!visible.includes(sentinel));
     if(["invalid","altered","expired"].includes(mode)) {
@@ -128,14 +132,14 @@ for(const mode of ["invalid","altered","expired","missing","content_type"]) {
 }
 test("HTTP valid signature: real SDK verifies raw bytes; unlinked synthetic event is quarantined without financial effects",async t=>{
   const h=await harness(t), body=payload();const result=await h.request(body,signature(body));
-  assert.equal(result.status,200);assert.equal(h.calls.verify,1);assert.equal(h.calls.summary,1);
+  assert.equal(result.status,200);assert.deepEqual(h.coordinator.admissions,[{source:"stripe-webhook",settled:true}]);assert.equal(h.calls.verify,1);assert.equal(h.calls.summary,1);
   assert.equal(h.calls.ledgerCreate,1);assert.equal(h.state(),"skipped");assert.equal(h.calls.financial,0);
 });
 for(const mode of ["unavailable","pending"]) {
   test(`HTTP ledger ${mode}: 503 without processed acknowledgement or financial mutations`,async t=>{
     const h=await harness(t,mode),body=payload();const result=await h.request(body,signature(body));
     assert.equal(result.status,503);assert.ok(!result.text.includes('"received":true'));
-    assert.equal(h.calls.ledgerUpdate,0);assert.equal(h.calls.financial,0);
+    assert.equal(h.calls.ledgerUpdate,0);assert.equal(h.calls.financial,0);assert.deepEqual(h.coordinator.admissions,[{source:"stripe-webhook",settled:false}]);
     assert.ok(!JSON.stringify(h.logs).includes(privateText));
   });
 }
@@ -146,6 +150,6 @@ test("HTTP failed delivery can be reclaimed, while keeping financial effects blo
 test("HTTP final ledger write failure must remain retryable, never acknowledge success",async t=>{
   const h=await harness(t,"update_unavailable"),body=payload();const result=await h.request(body,signature(body));
   assert.equal(result.status,503);assert.ok(!result.text.includes('"received":true'));
-  assert.equal(h.state(),"received");assert.equal(h.calls.financial,0);
+  assert.equal(h.state(),"received");assert.equal(h.calls.financial,0);assert.deepEqual(h.coordinator.admissions,[{source:"stripe-webhook",settled:false}]);
   assert.ok(!JSON.stringify(h.logs).includes(privateText));
 });

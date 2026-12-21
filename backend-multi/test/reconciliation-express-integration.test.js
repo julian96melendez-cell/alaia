@@ -292,4 +292,13 @@ test('full Express sandbox: the initial rollout blocks deletion and recovery', a
     assert.equal(response.headers['cache-control'], 'no-store');
     assert.deepEqual(response.body, { ok: false, code: 'ACCOUNT_DELETION_API_DISABLED' });
   }
+  for (const [method, path] of [
+    ['POST', '/api/mobile/assistant/support-cases'],
+    ['GET', '/api/mobile/assistant/support-cases/inbox'],
+  ]) {
+    const response = await h.request(method, '', { path, session: null, ...(method === 'POST' ? { body: {} } : {}) });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.deepEqual(response.body, { ok: false, code: 'HANDOFF_UNAVAILABLE' });
+  }
 });

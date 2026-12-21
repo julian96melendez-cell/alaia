@@ -3,7 +3,8 @@ const mongoose = require("mongoose");
 
 async function logCoordinatorDestination(db) {
   const collections = ["orderWriteCoordination", "orderWriteCoordinationReviews"];
-  const database = /^[A-Za-z0-9_-]{1,63}$/.test(db.databaseName) ? db.databaseName : "unrecognized";
+  const databaseName = db?.databaseName;
+  const database = typeof databaseName === "string" && /^[A-Za-z0-9_-]{1,63}$/.test(databaseName) ? databaseName : "unrecognized";
   const report = { database };
   try {
     const visible = await db.listCollections(

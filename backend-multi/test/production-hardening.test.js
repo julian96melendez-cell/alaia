@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
+const { createOrderWriteCoordinatorFixture } = require("./orderWriteCoordinatorFixture");
 const { getAllowedOrigins, createOriginValidator } = require("../src/config/cors");
 const { calculateCheckoutPricing, normalizeCheckoutItems } = require("../src/services/checkoutPricing");
 const { createFirebaseAuth } = require("../src/middleware/firebaseAuth");
@@ -16,7 +17,7 @@ const address = { fullName: "Test Buyer", phone: "123456789", street: "Test Stre
 const mongoose = { Types: { ObjectId: { isValid: (value) => /^[a-f\d]{24}$/i.test(value) } } };
 
 function response() {
-  return { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; }, send(body) { this.body = body; return this; } };
+  return { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; this.writableEnded = true; return this; }, send(body) { this.body = body; return this; } };
 }
 
 // Executes only source definitions. Network/DB/SDK modules are replaced before evaluation.
@@ -106,7 +107,9 @@ function checkoutHarness(productOverrides = {}) {
   const routes = new Map();
   let created; let payment;
   const router = { post: (route, ...handlers) => routes.set(route, handlers), get: (route, ...handlers) => routes.set(route, handlers) };
+  const coordinator = createOrderWriteCoordinatorFixture();
   loadSource("src/routes/stripeRoutes.js", {
+    "../services/orderWriteCoordinator": coordinator,
     express: { Router: () => router }, mongoose,
     "../models/Producto": { find: () => ({ lean: async () => [{ _id: ID, nombre: "Item", precioFinal: 40, costoProveedor: 5, categoria: "general", gestionStock: true, stock: 10, ...productOverrides }] }) },
     "../services/checkoutLifecycle": {
@@ -124,7 +127,7 @@ function checkoutHarness(productOverrides = {}) {
     "../payments/stripeWebhookController": { procesarWebhookStripe() {} },
     "../payments/stripeService": { crearPaymentIntentMobile: async (payload) => { payment = payload; return { paymentIntentId: "pi_fixture", clientSecret: "fixture-client-secret", amount: payload.amount }; } },
   });
-  return { routes, created: () => created, payment: () => payment };
+  return { routes, created: () => created, payment: () => payment, coordinator };
 }
 
 test("mobile route ignores forged amounts and identity and persists the verified buyer/address", async () => {
@@ -138,7 +141,7 @@ test("mobile route ignores forged amounts and identity and persists the verified
   }, socket: {} };
   const res = response();
   await auth(req, res, () => {}); await checkout(req, res);
-  assert.equal(res.statusCode, 201);
+  assert.equal(res.statusCode, 201); assert.deepEqual(harness.coordinator.admissions, [{ source: "stripe-payment-sheet", settled: true }]);
   assert.equal(harness.created().firebaseUserId, "verified-buyer");
   assert.equal(harness.created().clienteEmail, "buyer@example.test");
   assert.equal(harness.created().direccionEntrega.direccion, address.street);
