@@ -264,3 +264,36 @@ test("pilot and public deduplication are separate and pilot cannot read public c
   assert.deepEqual((await list.json()).cases.map(row => row.reference), [reference]);
   assert.equal(s.rows.size, 2);
 });
+
+test("coexistence requires explicit opt-in, writer coordination and disabled financial operations", async t => {
+  const config = { ...env, ACCOUNT_DELETION_API_ENABLED: "true",
+    ASSISTANT_SUPPORT_ALLOW_WITH_ACCOUNT_DELETION: "true",
+    ACCOUNT_DELETION_ORDER_WRITERS_COORDINATED: "true", ALAIA_FINANCIAL_OPERATIONS_ENABLED: "false",
+    ASSISTANT_SUPPORT_PHASE: "public" };
+  const s = await setup(t, config, { grant: { _id: "owner", role: "owner", supportScope: "public",
+    expiresAt: new Date(expiresAt), revokedAt: null } });
+  for (const [key, invalid] of [
+    ["ASSISTANT_SUPPORT_ALLOW_WITH_ACCOUNT_DELETION", "false"],
+    ["ACCOUNT_DELETION_ORDER_WRITERS_COORDINATED", undefined],
+    ["ALAIA_FINANCIAL_OPERATIONS_ENABLED", "true"],
+    ["ACCOUNT_DELETION_API_ENABLED", "invalid"],
+  ]) {
+    const previous = config[key];
+    config[key] = invalid;
+    assert.equal((await s.call("synthetic", { category: "deletion_review" })).status, 503);
+    assert.equal((await s.call("owner")).status, 503);
+    assert.deepEqual(s.initialization(), [0, 0]);
+    config[key] = previous;
+  }
+  const first = await s.call("synthetic", { category: "deletion_review" });
+  assert.equal(first.status, 202);
+  const retry = await s.call("synthetic", { category: "deletion_review" });
+  assert.equal((await retry.json()).reference, (await first.json()).reference);
+  assert.equal((await s.call("synthetic")).status, 403);
+  assert.equal((await s.call("owner")).status, 200);
+  config.ASSISTANT_SUPPORT_ALLOW_WITH_ACCOUNT_DELETION = "false";
+  assert.equal((await s.call("owner")).status, 503);
+  config.ACCOUNT_DELETION_API_ENABLED = "false";
+  assert.equal((await s.call("owner")).status, 200);
+  assert.equal(s.rows.size, 1);
+});

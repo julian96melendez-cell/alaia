@@ -14,6 +14,14 @@ const pageSize = 25;
 const dayMs = 86400000;
 const maxPilotDurationMs = 30 * 60 * 1000;
 
+function supportDeletionCoexistenceAllowed(env) {
+  return env.ACCOUNT_DELETION_API_ENABLED === "false" ||
+    (env.ACCOUNT_DELETION_API_ENABLED === "true" &&
+      env.ASSISTANT_SUPPORT_ALLOW_WITH_ACCOUNT_DELETION === "true" &&
+      env.ACCOUNT_DELETION_ORDER_WRITERS_COORDINATED === "true" &&
+      env.ALAIA_FINANCIAL_OPERATIONS_ENABLED === "false");
+}
+
 function pilotWindowOpen(env, at) {
   const start = Date.parse(env.ASSISTANT_SUPPORT_PILOT_STARTS_AT ?? "");
   const end = Date.parse(env.ASSISTANT_SUPPORT_PILOT_EXPIRES_AT ?? "");
@@ -40,7 +48,7 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
     const project = production ? "shiboapp-7ec65" : env.GCLOUD_PROJECT;
     const enabled = production
       ? env.NODE_ENV === "production" && env["ASSISTANT_SUPPORT_" + flag] === "true" &&
-        env.ACCOUNT_DELETION_API_ENABLED === "false" &&
+        supportDeletionCoexistenceAllowed(env) &&
         !env.FIREBASE_AUTH_EMULATOR_HOST && !env.FIRESTORE_EMULATOR_HOST &&
         (env.ASSISTANT_SUPPORT_PHASE === "public" ||
           (env.ASSISTANT_SUPPORT_PHASE === "pilot" && pilotWindowOpen(env, now())))
@@ -158,4 +166,4 @@ function createAssistantSupportRouter({ env = process.env, auth, intake, inbox, 
   return router;
 }
 
-module.exports = { createAssistantSupportRouter, pilotWindowOpen };
+module.exports = { createAssistantSupportRouter, pilotWindowOpen, supportDeletionCoexistenceAllowed };
