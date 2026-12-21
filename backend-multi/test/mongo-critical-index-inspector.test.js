@@ -15,7 +15,7 @@ function double({ queryFailure, cursorFailure, closeFailure, missing, foreign, m
   const calls = [], options = [];
   function cursor(items, label) {
     calls.push('cursor:' + label); let i = 0;
-    return { async next() { calls.push('next:' + label); if (queryFailure) throw Error('mongodb+srv://PRIVATE_SECRET PRIVATE_TOKEN'); return items[i++] ?? null; }, async close(opts) { calls.push('cursorClose:' + label); assert.equal(opts.timeoutMS, 2000); if (cursorFailure) throw Error('PRIVATE_CLEANUP'); } };
+    return { async next() { calls.push('next:' + label); if (queryFailure) throw Error('mongodb+srv://PRIVATE_SECRET PRIVATE_TOKEN'); return items[i++] ?? null; }, async close(opts) { calls.push('cursorClose:' + label); assert.equal(opts, undefined); if (cursorFailure) throw Error('PRIVATE_CLEANUP'); } };
   }
   class MongoClient {
     constructor(uri, opts) { calls.push('construct'); options.push(opts); }
@@ -27,7 +27,7 @@ function double({ queryFailure, cursorFailure, closeFailure, missing, foreign, m
       return { databaseName: wrongDb ? 'other' : name,
         listCollections(filter, opts) {
           assert.deepEqual(filter, { name: { $in: [...inspector.collections] } });
-          assert.deepEqual(opts, { timeoutMS: 3000, maxTimeMS: 3000, nameOnly: false });
+          assert.deepEqual(opts, { maxTimeMS: 3000, nameOnly: false });
           const records = inspector.collections.filter(n => n !== missing).map(name => ({ name, type: view ? 'view' : 'collection', options: { validator: { secret: 'PRIVATE_DOCUMENT' } } }));
           if (foreign) records[0].name = 'other_collection';
           return cursor(records, 'collections');
@@ -35,7 +35,7 @@ function double({ queryFailure, cursorFailure, closeFailure, missing, foreign, m
         collection(name) {
           assert.ok(inspector.collections.includes(name)); calls.push('collection:' + name);
           return { listIndexes(opts) {
-            assert.deepEqual(opts, { timeoutMS: 3000, maxTimeMS: 3000 });
+            assert.deepEqual(opts, { maxTimeMS: 3000 });
             let values = indexes(name);
             if (mismatch && name === 'usuarios') values = values.filter(v => !v.key.email);
             if (comparisonFailure) values[1].partialFilterExpression = { email: 'PRIVATE_USER_DOCUMENT' };
@@ -92,7 +92,7 @@ test('inspection uses only metadata, bounded options and sequential cursor/clien
   assert.equal(report.status, 'completed'); assert.equal(report.cleanup, 'local_work_settled');
   assert.equal(report.report.length, 3); assert.ok(report.report.every(row => row.rows.every(index => index.status === 'matching')));
   assert.equal(fake.calls.at(-1), 'close'); assert.equal(fake.calls.filter(call => call.startsWith('cursorClose:')).length, 4);
-  assert.deepEqual(fake.options[0], { dbName: target.database, maxPoolSize: 1, minPoolSize: 0, maxConnecting: 1, serverSelectionTimeoutMS: 15000, connectTimeoutMS: 10000, waitQueueTimeoutMS: 2000, socketTimeoutMS: 5000, timeoutMS: 3000, retryReads: false, retryWrites: false, readPreference: 'primary', tls: true, mongodbLogComponentSeverities: { default: 'off' } });
+  assert.deepEqual(fake.options[0], { dbName: target.database, maxPoolSize: 1, minPoolSize: 0, maxConnecting: 1, serverSelectionTimeoutMS: 15000, connectTimeoutMS: 10000, waitQueueTimeoutMS: 2000, socketTimeoutMS: 2000, retryReads: false, retryWrites: false, readPreference: 'primary', tls: true, mongodbLogComponentSeverities: { default: 'off' } });
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE_|metadata_fixture|synthetic|mongodb(?:\+srv)?:\/\//);
 });
 test('missing, foreign, views, identity mismatch, index mismatch and ambiguous outcomes fail closed', async () => {

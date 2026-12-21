@@ -36,7 +36,7 @@ function createIsolatedRuntime({ Mongoose, driver, database }) {
       require(name) {
         if (name === 'mongoose') return mongoose;
         if (name === 'mongodb') return driver;
-        if (name === 'mongodb/package.json') return { version: '7.0.0' };
+        if (name === 'mongodb/package.json') return { version: '7.10.1' };
         if (packages.has(name)) return require(name);
         if (name.startsWith('.')) return load(path.posix.normalize(path.posix.join(path.posix.dirname(label), name)).replace(/\.js$/, ''));
         throw Error('Forbidden isolated dependency');

@@ -21,7 +21,7 @@ test('prepare and finish capture private fixed-file hashes and runtime without s
     assert.deepEqual(before,JSON.parse(fs.readFileSync(path.join(dir,'sha256-after.json'))));
     assert.equal(before.files.length,trace.files.length);assert.ok(before.files.every(x=>/^[a-f0-9]{64}$/.test(x.sha256)));
     const runtime=JSON.parse(fs.readFileSync(path.join(dir,'runtime-before.json')));
-    assert.equal(runtime.mongodbVersion,'7.0.0');assert.equal(runtime.nodeVersion,process.version);assert.ok(path.isAbsolute(runtime.nodePath));
+    assert.equal(runtime.mongodbVersion,'7.10.1');assert.equal(runtime.nodeVersion,process.version);assert.ok(path.isAbsolute(runtime.nodePath));
   } finally { remove(dir); }
 });
 test('changed synthetic manifest is detected and existing records are never overwritten', () => {

@@ -198,7 +198,7 @@ async function runTrials({ db, setup, config, driver, report, makeReference = ba
     idle(); evidence.snapshot = 'case_source_audits_before_and_after_committed_writer';
     report('C effective driver limits and cursor session cleanup');
     assert.ok(metrics.options.length > 0);
-    for (const option of metrics.options) { assert.ok(option.ownedSession); assert.ok(option.timeoutMS > 0 && option.timeoutMS <= 2000 && option.timeoutMS === option.maxTimeMS); }
+    for (const option of metrics.options) { assert.ok(option.ownedSession); assert.ok(option.maxTimeMS > 0 && option.maxTimeMS <= 2000); }
     const commands = metrics.wire.filter(row => ['find', 'aggregate'].includes(row.name)); assert.ok(commands.length > 0);
     assert.ok(commands.every(row => row.maxTimeMS > 0 && row.maxTimeMS <= 2000));
     assert.ok(commands.some(row => row.snapshot && row.transaction)); idle();
@@ -241,7 +241,7 @@ async function main(env = process.env, { loadDriver = () => require('mongodb') }
   const report = next => { if (stage.startsWith('trial: ')) passed.push(stage.slice(7)); stage = `trial: ${next}`; };
   try {
     config = validateConfig(env); // No driver import/client construction on rejection.
-    assert.equal(require('mongodb/package.json').version, '7.0.0'); const driver = loadDriver();
+    assert.equal(require('mongodb/package.json').version, '7.10.1'); const driver = loadDriver();
     stage = 'connect'; client = new driver.MongoClient(config.uri, { dbName: config.db, maxPoolSize: 2, minPoolSize: 0, maxConnecting: 1, serverSelectionTimeoutMS: 5000, connectTimeoutMS: 5000, waitQueueTimeoutMS: 2000, socketTimeoutMS: 5000, timeoutMS: 5000, retryWrites: false, monitorCommands: false, mongodbLogComponentSeverities: { default: 'off' } });
     await client.connect(); stage = 'read-only preflight'; const db = await preflight(client, config);
     stage = 'permanent single-use claim'; attempted.add(config.db); claimed = true;

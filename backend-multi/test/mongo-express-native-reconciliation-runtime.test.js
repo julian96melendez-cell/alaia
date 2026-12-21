@@ -21,7 +21,7 @@ function double() {
       assert.equal(name, database);
       return { databaseName: name, collection(name) {
         const cursor = result => ({ limit() { return this; }, async next() { if (plan.read) await plan.read(); return result; }, async toArray() { if (plan.read) await plan.read(); return result; }, async close() { calls.push('cursor:close'); } });
-        return { find: (_filter, options) => { assert.ok(options.timeoutMS <= options.maxTimeMS); return cursor(name === 'express_orders' ? source : null); }, aggregate: (_pipeline, options) => { assert.ok(options.timeoutMS <= options.maxTimeMS); return cursor([{ items: [], total: [] }]); } };
+        return { find: (_filter, options) => { assert.ok(options.maxTimeMS > 0 && options.maxTimeMS <= 2000); return cursor(name === 'express_orders' ? source : null); }, aggregate: (_pipeline, options) => { assert.ok(options.maxTimeMS > 0 && options.maxTimeMS <= 2000); return cursor([{ items: [], total: [] }]); } };
       } };
     }
   }

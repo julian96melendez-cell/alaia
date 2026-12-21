@@ -85,7 +85,7 @@ async function main(env = process.env, dependencies = {}) {
     state.stage = 'consumption ledger'; ledger = (dependencies.acquireLedger || acquireLedger)(config.ledger); ledger.assertUnused(config.db);
     state.stage = 'load isolated dependencies';
     const raw = (dependencies.loadDependencies || (() => ({ driver: require('mongodb'), Mongoose: require('mongoose').Mongoose, version: require('mongodb/package.json').version })))();
-    assert.equal(raw.version, '7.0.0'); checkSignal();
+    assert.equal(raw.version, '7.10.1'); checkSignal();
     const { fencedDriver, fenceClient } = require('./reconciliation-integration/databaseFence');
     const driver = fencedDriver(raw.driver, { uri: config.uri, database: config.db, names, authorize: connected => { checkSignal(); return verifyConnection(connected, config); } }, fenceEvidence);
     state.stage = 'connect and read-only preflight';
@@ -223,7 +223,7 @@ async function main(env = process.env, dependencies = {}) {
       assert.equal(instrumented.metrics.checkedOut.size, 0);
       assert.ok(!instrumented.metrics.wire.some(command => ['insert', 'update', 'delete', 'create', 'createIndexes', 'drop', 'dropDatabase'].includes(command.name)));
       assert.ok(instrumented.metrics.wire.some(command => command.snapshot));
-      assert.ok(instrumented.metrics.options.every(options => options.timeoutMS > 0 && options.timeoutMS <= options.maxTimeMS && options.ownedSession));
+      assert.ok(instrumented.metrics.options.every(options => options.maxTimeMS > 0 && options.maxTimeMS <= 2000 && options.ownedSession));
       logs.push(app.logs, app.errors, runtime.logs, runtime.errors);
       const captured = JSON.stringify(logs) + requests.join('');
       assert.ok(!captured.includes(config.uri));
