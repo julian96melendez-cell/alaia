@@ -2,7 +2,7 @@
 
 const express = require("express");
 const { MongoClient } = require("mongodb");
-const { createAssistantSupportRouter, pilotWindowOpen } = require("./assistantSupportRoutes");
+const { createAssistantSupportRouter, pilotWindowOpen, supportDeletionCoexistenceAllowed } = require("./assistantSupportRoutes");
 
 const database = "5a_support_cases";
 const project = "shiboapp-7ec65";
@@ -35,7 +35,7 @@ function createProductionAssistantSupportRouter({
     res.set("Cache-Control", "no-store");
     const flag = req.method === "POST" && req.path === "/" ? "INTAKE" : "INBOX";
     if (env.NODE_ENV !== "production" || env["ASSISTANT_SUPPORT_" + flag] !== "true" ||
-        env.ACCOUNT_DELETION_API_ENABLED !== "false" ||
+        !supportDeletionCoexistenceAllowed(env) ||
         env.FIREBASE_AUTH_EMULATOR_HOST || env.FIRESTORE_EMULATOR_HOST ||
         !(env.ASSISTANT_SUPPORT_PHASE === "public" ||
           (env.ASSISTANT_SUPPORT_PHASE === "pilot" && pilotWindowOpen(env, now())))) return unavailable(res);
