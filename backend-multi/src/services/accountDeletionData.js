@@ -36,7 +36,7 @@ function createDeletionData({ db, auth, hasMongoOrders, mongoOrderInventoryVerif
     }
     const cartParent = await db.collection("carts").doc(uid).get();
     if (cartParent.exists && Object.keys(cartParent.data()).length) return { review: "DATA_INVENTORY_REVIEW" };
-    const docs = [], pairs = new Map(), groups = new Map(), absentFollowups = new Map(), clearPairValues = new Map(), clearPairFinishes = new Map();
+    const docs = [], cartSnapshots = new Map(), pairs = new Map(), groups = new Map(), absentFollowups = new Map(), clearPairValues = new Map(), clearPairFinishes = new Map();
     let protocolMarkerData;
     // Keep terminal markers until every nested clear record has been removed.
     const cartCollections = await db.collection("carts").doc(uid).listCollections();
@@ -80,7 +80,7 @@ function createDeletionData({ db, auth, hasMongoOrders, mongoOrderInventoryVerif
                 const snap = await ref.get();
                 if (!snap.exists || (await ref.listCollections()).length || !recognizedCartProtocolRecord(kinds[nested.id],ref.id,snap.data())) return { review: "DATA_INVENTORY_REVIEW" };
                 if (['restorations','couponResolution','abandonedDecisions'].includes(nested.id) && (!finish.exists || !recognizedCartProtocolRecord('clearFinishes',operation.id,finish.data()) || finish.data().status !== 'partial' || snap.data().intentHash !== finish.data().intentHash)) return { review: "DATA_INVENTORY_REVIEW" };
-                records.set(`${nested.id}/${ref.id}`,ref);docs.push(ref);
+                records.set(`${nested.id}/${ref.id}`,ref);docs.push(ref);cartSnapshots.set(ref.path,snap.data());
               }
             }
             for (const [key,ref] of records) {
@@ -139,16 +139,24 @@ function createDeletionData({ db, auth, hasMongoOrders, mongoOrderInventoryVerif
           } else if (protocolCollection && !recognizedCartProtocolRecord(collection.id, item.id, item.data())) return { review: "DATA_INVENTORY_REVIEW" };
           if ((await item.ref.listCollections()).length) return { review: "DATA_INVENTORY_REVIEW" };
           docs.push(item.ref);
+          if (parent === "carts" || collection.id === "cart") cartSnapshots.set(item.ref.path, item.data());
         }
       }
     }
-    return { docs, pairs, groups, absentFollowups, clearPairValues, clearPairFinishes, protocolMarkerData, parentsExist: profile.exists || cartParent.exists };
+    return { docs, cartSnapshots, pairs, groups, absentFollowups, clearPairValues, clearPairFinishes, protocolMarkerData, parentsExist: profile.exists || cartParent.exists };
   }
   return {
     async purge(uid, lease) {
       const check = await inventory(uid);
       if (check.review) return check;
-      const batch = db.batch();
+      const protocolRef = db.collection("carts").doc(uid).collection("meta").doc("revisionProtocol");
+      const verifyProtocol = marker => {
+        const expected = check.protocolMarkerData;
+        if (marker.exists !== (expected !== undefined) ||
+          (marker.exists && (!recognizedCartProtocolRecord("revisionProtocol", marker.id, marker.data()) || !isDeepStrictEqual(marker.data(), expected)))) {
+          throw Object.assign(new Error("Cart protocol marker changed"), { code: "cart/pair-needs-review" });
+        }
+      };
       const readLease = async tx => {
         if (!lease) return; // Direct inventory tools do not run the account executor.
         const snap = await tx.get(db.collection('accountDeletions').doc(uid));
@@ -174,59 +182,67 @@ function createDeletionData({ db, auth, hasMongoOrders, mongoOrderInventoryVerif
       }
       if (docs.length) {
         const pairRefs = docs.filter(ref => check.pairs.has(ref.path) || check.groups.has(ref.path));
-        const protocolMarker = docs.find(ref => ref.path === `carts/${uid}/meta/revisionProtocol`);
-        if (pairRefs.length || protocolMarker || lease) {
-          // Re-read both halves inside the same transaction that deletes them.
-          // A changed or malformed pair must not be partially erased.
-          try {
-            await db.runTransaction(async tx => {
-              const currentLease = await readLease(tx);
-              checkLease(currentLease);
-              const snapshots = await Promise.all(pairRefs.map(ref => tx.get(ref)));
-              const unexpectedFollowups = await Promise.all(pairRefs.filter(ref => check.absentFollowups.has(ref.path)).map(ref => tx.get(check.absentFollowups.get(ref.path))));
-              if(unexpectedFollowups.some(snap=>snap.exists))throw Object.assign(new Error('Cart followup appeared'),{code:'cart/pair-needs-review'});
-              const clearFinishes = await Promise.all(pairRefs.filter(ref => check.clearPairFinishes.has(ref.path)).map(async ref => ({ expected:check.clearPairFinishes.get(ref.path), snapshot:await tx.get(check.clearPairFinishes.get(ref.path).ref) })));
-              if (protocolMarker) {
-                const marker = await tx.get(protocolMarker);
-                if (!marker.exists || !recognizedCartProtocolRecord('revisionProtocol', marker.id, marker.data()) || !isDeepStrictEqual(marker.data(), check.protocolMarkerData)) {
-                  throw Object.assign(new Error('Cart protocol marker changed'), { code: 'cart/pair-needs-review' });
-                }
+        const cartRefs = docs.filter(ref => check.cartSnapshots.has(ref.path));
+        // Re-read both halves inside the same transaction that deletes them.
+        // A changed or malformed pair must not be partially erased.
+        try {
+          await db.runTransaction(async tx => {
+            const currentLease = await readLease(tx);
+            checkLease(currentLease);
+            const marker = await tx.get(protocolRef);
+            verifyProtocol(marker);
+            const snapshots = await Promise.all(cartRefs.map(ref => tx.get(ref)));
+            for (const snap of snapshots) {
+              if (!snap.exists || !isDeepStrictEqual(snap.data(), check.cartSnapshots.get(snap.ref.path))) {
+                throw Object.assign(new Error("Cart inventory changed"), { code: "cart/pair-needs-review" });
               }
-              const indexed = new Map(snapshots.map(snap => [snap.ref.path, snap]));
-              for (const ref of pairRefs) {
-                if (!check.clearPairValues.has(ref.path)) continue;
-                const snap=indexed.get(ref.path);
-                if (!snap?.exists || !isDeepStrictEqual(snap.data(),check.clearPairValues.get(ref.path))) throw Object.assign(new Error('Clear cart pair changed'), { code: 'cart/pair-needs-review' });
+            }
+            const unexpectedFollowups = await Promise.all(pairRefs.filter(ref => check.absentFollowups.has(ref.path)).map(ref => tx.get(check.absentFollowups.get(ref.path))));
+            if(unexpectedFollowups.some(snap=>snap.exists))throw Object.assign(new Error('Cart followup appeared'),{code:'cart/pair-needs-review'});
+            const clearFinishes = await Promise.all(pairRefs.filter(ref => check.clearPairFinishes.has(ref.path)).map(async ref => ({ expected:check.clearPairFinishes.get(ref.path), snapshot:await tx.get(check.clearPairFinishes.get(ref.path).ref) })));
+            const indexed = new Map(snapshots.map(snap => [snap.ref.path, snap]));
+            for (const ref of pairRefs) {
+              if (!check.clearPairValues.has(ref.path)) continue;
+              const snap=indexed.get(ref.path);
+              if (!snap?.exists || !isDeepStrictEqual(snap.data(),check.clearPairValues.get(ref.path))) throw Object.assign(new Error('Clear cart pair changed'), { code: 'cart/pair-needs-review' });
+            }
+            for (const {expected,snapshot} of clearFinishes) {
+              if (!snapshot.exists || !isDeepStrictEqual(snapshot.data(),expected.data)) throw Object.assign(new Error('Clear cart finish changed'), { code: 'cart/pair-needs-review' });
+            }
+            for (const ref of pairRefs) {
+              if (!ref.path.includes('/guestTransfers/')) continue;
+              const source = indexed.get(ref.path), resolution = indexed.get(check.pairs.get(ref.path));
+              const valid=resolution?.ref.path.includes('/revisionedAbsentDecisions/')?recognizedRevisionedAbsentPair:recognizedDamagedTransferPair;
+              if (!source?.exists || !resolution?.exists || !valid(ref.id, source.data(), resolution.data())) {
+                throw Object.assign(new Error('Damaged cart pair changed'), { code: 'cart/pair-needs-review' });
               }
-              for (const {expected,snapshot} of clearFinishes) {
-                if (!snapshot.exists || !isDeepStrictEqual(snapshot.data(),expected.data)) throw Object.assign(new Error('Clear cart finish changed'), { code: 'cart/pair-needs-review' });
+              if(check.groups.has(ref.path)) {
+                const chain=check.groups.get(ref.path).filter(path=>path.includes('/revisionedAbsentFollowups/')).map(path=>indexed.get(path)).map(snap=>snap?.exists?{id:snap.id,data:snap.data()}:null);
+                if(!recognizedRevisionedAbsentChain(ref.id,source.data(),resolution.data(),chain))throw Object.assign(new Error('Cart followup group changed'),{code:'cart/pair-needs-review'});
               }
-              for (const ref of pairRefs) {
-                if (!ref.path.includes('/guestTransfers/')) continue;
-                const source = indexed.get(ref.path), resolution = indexed.get(check.pairs.get(ref.path));
-                const valid=resolution?.ref.path.includes('/revisionedAbsentDecisions/')?recognizedRevisionedAbsentPair:recognizedDamagedTransferPair;
-                if (!source?.exists || !resolution?.exists || !valid(ref.id, source.data(), resolution.data())) {
-                  throw Object.assign(new Error('Damaged cart pair changed'), { code: 'cart/pair-needs-review' });
-                }
-                if(check.groups.has(ref.path)) {
-                  const chain=check.groups.get(ref.path).filter(path=>path.includes('/revisionedAbsentFollowups/')).map(path=>indexed.get(path)).map(snap=>snap?.exists?{id:snap.id,data:snap.data()}:null);
-                  if(!recognizedRevisionedAbsentChain(ref.id,source.data(),resolution.data(),chain))throw Object.assign(new Error('Cart followup group changed'),{code:'cart/pair-needs-review'});
-                }
-              }
-              checkLease(currentLease);
-              docs.forEach(ref => tx.delete(ref));
-            });
-          } catch (error) {
-            if (error?.code === 'cart/pair-needs-review') return { review: 'DATA_INVENTORY_REVIEW' };
-            throw error;
-          }
-        } else { docs.forEach(ref => batch.delete(ref)); await batch.commit(); }
+            }
+            checkLease(currentLease);
+            docs.forEach(ref => tx.delete(ref));
+          });
+        } catch (error) {
+          if (error?.code === 'cart/pair-needs-review') return { review: 'DATA_INVENTORY_REVIEW' };
+          throw error;
+        }
         return { done: false };
       }
       // No associated personal subcollection remains. Parent documents last.
       const parents = [db.collection("users").doc(uid), db.collection("carts").doc(uid)];
-      if (lease) await db.runTransaction(async tx => { checkLease(await readLease(tx)); parents.forEach(ref => tx.delete(ref)); });
-      else { parents.forEach(ref => batch.delete(ref)); await batch.commit(); }
+      try {
+        await db.runTransaction(async tx => {
+          const currentLease = await readLease(tx);
+          verifyProtocol(await tx.get(protocolRef));
+          checkLease(currentLease);
+          parents.forEach(ref => tx.delete(ref));
+        });
+      } catch (error) {
+        if (error?.code === "cart/pair-needs-review") return { review: "DATA_INVENTORY_REVIEW" };
+        throw error;
+      }
       return { done: true };
     },
     async reviewInventory(uid, phase) {
