@@ -21,15 +21,18 @@ async function main() {
   download('https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_linux_hotspot_17.0.21.1_2.tar.gz', 'jre.tgz', '5a092a0bc21de4c3d855480edd7945be9cfe157b38cdb84dac280511893bb009');
   run('tar', ['-xzf','jre.tgz','--strip-components=1']);
   download('https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar','firestore.jar','9d43599ed6151199e8d604dc87fac51218e49e5f3a48519b1ae560bbe5e3382d');
-  const emulator = spawn(join(cwd,'bin/java'), ['-Xmx192m','-Duser.language=en','-Duser.country=US','-jar','firestore.jar','--host','127.0.0.1','--port','18191'], { cwd, env, stdio:['ignore','ignore','pipe'] });
+  const emulator = spawn(join(cwd,'bin/java'), ['-Xmx192m','-Duser.language=en','-Duser.country=US','-jar','firestore.jar','--host','127.0.0.1','--port','18191'], { cwd, env, stdio:['ignore','pipe','pipe'] });
   let result;
   try {
     await new Promise((resolve,reject) => {
       const timer = setTimeout(() => reject(Error('startup timeout')), 30000);
       emulator.on('error',reject);
       emulator.on('exit',() => reject(Error('emulator stopped')));
-      emulator.stderr.on('data', data => {
-        if (data.toString().includes('Dev App Server is now running')) {
+      let output = '';
+      emulator.stderr.resume();
+      emulator.stdout.on('data', data => {
+        output += data.toString();
+        if (output.includes('Dev App Server is now running')) {
           clearTimeout(timer);
           resolve();
         }
